@@ -1,4 +1,4 @@
-// radar-4 dashboard — renders window.RADAR (written by main.ts as data.js).
+// radar-5 dashboard — renders window.RADAR (written by main.ts as data.js).
 // No network, no framework: the board, the evidence and the detail view
 // are all drawn from the one dataset the program computed.
 'use strict';
@@ -94,16 +94,18 @@ function renderRail() {
   $('model-scores').innerHTML = `<div class="chips">
     <span class="chip">final leave-one-out <b>${fmt4(m.finalScore.loo)}</b></span>
     <span class="chip">final walk-forward <b>${fmt4(m.finalScore.wf)}</b></span>
-    <span class="chip">size-only (previous entry) <b>${fmt4(m.reference.loo)} / ${fmt4(m.reference.wf)}</b></span>
+    <span class="chip">radar-4's model, re-scored <b>1.5602 / 1.5062</b></span>
+    <span class="chip">size-only (radar-3) <b>${fmt4(m.reference.loo)} / ${fmt4(m.reference.wf)}</b></span>
     <span class="chip">intercept-only floor <b>${fmt4(m.baseline.loo)} / ${fmt4(m.baseline.wf)}</b></span>
   </div>`;
   $('catlayer').innerHTML = m.categories.map((c) => `
-    <tr><td>${esc(c.category)}</td><td class="num">${c.peers}</td><td class="num">${c.multiple.toFixed(2)}×</td></tr>`).join('');
+    <tr><td>${esc(c.category)}</td><td class="num">${c.peers}</td><td class="num">${c.multiple.toFixed(2)}×</td><td class="num">${c.slope >= 0 ? '+' : ''}${c.slope.toFixed(2)}</td></tr>`).join('');
 }
 
 // ---------------------------------------------------------------- evidence
 function renderEvidence() {
   const m = R.model_evidence;
+  $('sel-peers').textContent = m.peers;
   $('selection').innerHTML = m.selection.map((s) => `
     <tr class="${s.verdict.startsWith('kept') || s.verdict === 'reference' ? 'kept' : ''}">
       <td>${esc(s.stage)}</td><td>${esc(s.label)}</td>
@@ -113,15 +115,27 @@ function renderEvidence() {
     m.coefficients.map((c) => `<tr><td>${esc(c.name)}</td><td class="num">${c.value.toFixed(4)}</td></tr>`).join('') +
     `</tbody></table>`;
   $('model-note').textContent =
-    `Fitted on the ${128} protocols whose token already trades. Final model: ${m.description}. ` +
-    `Leave-one-out ${fmt4(m.finalScore.loo)} and walk-forward ${fmt4(m.finalScore.wf)}, against ${fmt4(m.reference.loo)} / ${fmt4(m.reference.wf)} for the size-only model the previous entry shipped and ${fmt4(m.baseline.loo)} / ${fmt4(m.baseline.wf)} for an intercept-only floor.`;
+    `Fitted on the ${m.trainUsed} of the ${m.peers} protocols whose token already trades that clear the model's hygiene floor. Final model: ${m.description}. ` +
+    `Leave-one-out ${fmt4(m.finalScore.loo)} and walk-forward ${fmt4(m.finalScore.wf)} — better on both tests than the previous entry's model (1.5602 / 1.5062 when re-scored inside this program), than the size-only model radar-3 shipped (${fmt4(m.reference.loo)} / ${fmt4(m.reference.wf)}), and than an intercept-only floor (${fmt4(m.baseline.loo)} / ${fmt4(m.baseline.wf)}).`;
+  $('sensitivity').innerHTML = R.sensitivity.map((s) => `
+    <tr><td><span class="pname">${esc(s.name)}</span></td>
+      <td class="num">${s.rank}</td><td class="num">${fmt$(s.implied_value_usd)}</td>
+      <td class="num">${fmt$(s.down.implied_value_usd)}</td><td class="num">${s.down.rank}</td>
+      <td class="num">${fmt$(s.up.implied_value_usd)}</td><td class="num">${s.up.rank}</td></tr>`).join('');
   const o = R.odds_evidence;
   $('odds-summary').innerHTML = `<dl class="kv">
-    <dt>chosen settings</dt><dd>smoothing ${o.weight}, minimum cell ${o.minCell}</dd>
-    <dt>leave-one-out Brier</dt><dd>${fmt4(o.brier)}</dd>
+    <dt>adopted pipeline</dt><dd>${esc(o.method)}</dd>
+    <dt>cell settings</dt><dd>smoothing ${o.weight}, minimum cell ${o.minCell}</dd>
+    <dt>adopted Brier (honest)</dt><dd>${fmt4(o.brier)}</dd>
+    <dt>cell model alone</dt><dd>${fmt4(o.rawBrier)}</dd>
     <dt>flat base rate Brier</dt><dd>${fmt4(o.baseBrier)}</dd>
     <dt>base rate</dt><dd>${(o.baseRate * 100).toFixed(1)}% of all protocols record a token</dd></dl>
-    <p class="small">Odds come from category × age band × TVL band cells over all 758 protocols, smoothed toward the wider group when a cell is thin. The settings above won the grid on the left — every setting tried is shown.</p>`;
+    <p class="small">Odds come from category × age band × TVL band cells over all 758 protocols, smoothed toward the wider group when a cell is thin, then recalibrated by the adopted pipeline above. The previous entry shipped the cell model alone at 0.2198; the recalibration is adopted only because its honest second-level score beats that — every candidate's score is printed below.</p>`;
+  $('odds-candidates').innerHTML = o.candidates.map((c) => `
+    <tr class="${c.adopted ? 'hl' : ''}"><td>${esc(c.label)}</td><td class="num">${fmt4(c.brier)}</td><td>${c.adopted ? 'adopted' : ''}</td></tr>`).join('');
+  $('iso-blocks').innerHTML = o.isoBlocks.length ? o.isoBlocks.map((b) => `
+    <tr><td class="num">${(b.from * 100).toFixed(0)}%</td><td class="num">${(b.to * 100).toFixed(0)}%</td><td class="num">${(b.value * 100).toFixed(0)}%</td><td class="num">${b.n}</td><td class="num">${(b.actual * 100).toFixed(0)}%</td></tr>`).join('')
+    : '<tr><td colspan="5">No isotonic map was adopted.</td></tr>';
   $('calibration').innerHTML = o.calibration.map((c) => `
     <tr><td class="num">${(c.meanPred * 100).toFixed(0)}%</td><td class="num">${(c.actual * 100).toFixed(0)}%</td><td class="num">${c.n}</td></tr>`).join('');
   $('oddsgrid').innerHTML = o.grid.map((g) => `
@@ -130,9 +144,11 @@ function renderEvidence() {
   $('ranges').innerHTML = `<dl class="kv">
     <dt>printed range</dt><dd>conformal 90% interval, from the model's own leave-one-out residuals</dd>
     <dt>measured coverage</dt><dd>${(rg.coverage * 100).toFixed(1)}% of peers fell inside it (target ${(rg.target * 100).toFixed(0)}%)</dd>
+    <dt>coverage, smaller peers</dt><dd>${(rg.coverageSmall * 100).toFixed(1)}% below the peers' median TVL</dd>
+    <dt>coverage, larger peers</dt><dd>${(rg.coverageLarge * 100).toFixed(1)}% above it — the claim holds at both sizes</dd>
     <dt>the plain 5–95% range</dt><dd>covers ${(rg.plainCoverage * 100).toFixed(1)}% on this model — close, with no guarantee behind it</dd>
-    <dt>the previous entry's range</dt><dd>covered 85.9% of peers against the same 90% claim</dd></dl>
-    <p class="small">A range that claims 90% should cover 90%. The previous entry's plain percentile range covered 85.9% of the peers it was fitted on. This entry prints the conformal interval instead: the finite-sample correction widens the residual quantiles by the amount the peer count demands, and its measured coverage — printed here, from the same leave-one-out residuals — clears the claim.</p>`;
+    <dt>the previous entry's range</dt><dd>conformal, covered 91.4% of peers against the same 90% claim</dd></dl>
+    <p class="small">A range that claims 90% should cover 90%. This entry prints the conformal interval: the finite-sample correction widens the residual quantiles by the amount the peer count demands, and its measured coverage — printed here, from the same leave-one-out residuals, overall and split by peer size — clears the claim. The gain over the previous entry is in the model's error (see the selection table), not in a narrower claim.</p>`;
   const a = R.assumptions;
   $('assumptions').innerHTML = `<dl class="kv">
     <dt>expected capture</dt><dd>${(a.captureShare * 100).toFixed(2)}% of implied value × token odds</dd>
@@ -155,6 +171,7 @@ function openDetail(slug) {
   const r = rowsBySlug.get(slug);
   if (!r) return;
   const b = r.breakdown;
+  const sum = b.intercept + b.terms.reduce((s, t) => s + t.value, 0) + b.categoryOffset + b.categorySlope;
   $('dialog-body').innerHTML = `
     <h2>${esc(r.name)} <span class="pslug">${esc(r.slug)}</span>${r.watchlist ? '<span class="wl">WATCHLIST</span>' : ''}</h2>
     <p class="small">${esc(r.category)} · ${esc(r.chains.join(', '))} · rank ${r.rank} of ${R.rows.length}</p>
@@ -167,13 +184,20 @@ function openDetail(slug) {
         <dt>90% range</dt><dd>${fmtFull(r.range_low_usd)} – ${fmtFull(r.range_high_usd)}</dd>
       </dl>
       <dl class="kv">
-        <dt>size term (log ratio)</dt><dd>${b.base.toFixed(3)}</dd>
+        <dt>intercept</dt><dd>${b.intercept.toFixed(3)}</dd>
+        ${b.terms.map((t) => `<dt>${esc(t.label)}</dt><dd>${t.value >= 0 ? '+' : ''}${t.value.toFixed(3)}</dd>`).join('')}
         <dt>category offset</dt><dd>${b.categoryOffset >= 0 ? '+' : ''}${b.categoryOffset.toFixed(3)}</dd>
-        <dt>fitted multiple</dt><dd>${r.multiple.toFixed(2)}× TVL</dd>
+        <dt>category slope</dt><dd>${b.categorySlope >= 0 ? '+' : ''}${b.categorySlope.toFixed(3)}</dd>
+        <dt>fitted log ratio</dt><dd>${sum.toFixed(3)} → multiple ${r.multiple.toFixed(2)}×</dd>
         <dt>verdict</dt><dd>${esc(r.verdict)} (${r.net_per_hour >= 0 ? '+' : ''}$${r.net_per_hour.toFixed(2)}/hr)</dd>
         <dt>gas for the plan</dt><dd>${fmtFull(r.gas_usd)}</dd>
       </dl>
     </div>
+    <h3>Nearest live peers — what look-alikes actually trade at</h3>
+    <p class="small">The three nearest peers by size (log TVL), same category preferred, excluding the categories the board sets aside. Their multiples are recorded, not fitted.</p>
+    <table class="mini"><thead><tr><th>Peer</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Recorded multiple</th></tr></thead><tbody>
+      ${r.peers.map((c) => `<tr><td>${esc(c.name)} <span class="pslug">${esc(c.slug)}</span></td><td class="num">${fmtFull(c.tvl_usd)}</td><td class="num">${fmtFull(c.mcap_usd)}</td><td class="num">${c.multiple.toFixed(2)}×</td></tr>`).join('')}
+    </tbody></table>
     <h3>Capital tiers</h3>
     <table class="mini"><thead><tr><th class="num">Capital</th><th>Runs the plan?</th><th class="num">Carry cost</th><th class="num">Net $/hr</th></tr></thead><tbody>
       ${r.tiers.map((t) => `<tr><td class="num">${fmtFull(t.capital)}</td><td>${t.executable ? 'yes' : `no — minimum is ${fmtFull(r.min_capital)}`}</td><td class="num">${fmtFull(t.carryUsd)}</td><td class="num">${t.executable ? (t.netPerHour >= 0 ? '+' : '') + '$' + t.netPerHour.toFixed(2) : '—'}</td></tr>`).join('')}

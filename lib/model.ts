@@ -1,15 +1,26 @@
-// lib/model.ts — radar-4: the token launch radar's model library.
+// lib/model.ts — radar-5: the token launch radar's model library.
 //
 // Everything the board claims is computed here from the sealed snapshot:
 //   * eligibility — which protocols the board ranks, and why the rest are set aside;
 //   * a fitted value model — log(market cap / TVL) regressed on the protocols
-//     whose token already trades, with every candidate term tested by
-//     leave-one-out AND walk-forward before it may enter the model;
+//     whose token already trades, with every candidate tested by leave-one-out
+//     AND walk-forward before it may enter the model. Radar-5 widens radar-4's
+//     search: a per-category SLOPE layer beside the offset layer, an
+//     interaction term library, robust and regularised fits (least absolute
+//     deviation, Huber, ridge), and training-hygiene variants — all under one
+//     published adoption rule (see selectValueModel);
 //   * token odds — the share of look-alike protocols that already record a
-//     token, smoothed over category x age band x TVL band cells, scored by a
-//     leave-one-out Brier score and published with a calibration table;
+//     token, smoothed over category x age band x TVL band cells, then
+//     recalibrated: candidate recalibrations (a fitted-value band blend,
+//     Platt scaling, isotonic regression) are scored by a second level of
+//     leave-one-out Brier and the winner is adopted only if it honestly wins;
 //   * honest ranges — a conformal interval from the model's own
-//     leave-one-out residuals, with its measured coverage printed;
+//     leave-one-out residuals, with its measured coverage printed, overall
+//     and split by peer size;
+//   * peer comps — for every ranked protocol, the three nearest live peers
+//     by category and size, with the multiples they actually trade at;
+//   * a sensitivity panel — how the top of the board moves when a top-10
+//     protocol's TVL is shocked by a fifth in either direction;
 //   * farm plans — concrete steps plus a verdict in net dollars per hour and
 //     capital tiers, all from assumptions the dashboard states.
 //
@@ -91,18 +102,25 @@ interface Peer {
   yMcap: number; // log(mcap)
 }
 
-interface Ctx { medLogTvl: number; medLogAge: number }
+interface Ctx { medLogTvl: number; medLogAge: number; q25LogTvl: number; q75LogTvl: number }
 
 function median(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);
   return s[Math.floor(s.length / 2)];
 }
+function quantile(xs: number[], q: number): number {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(q * s.length))];
+}
 
 function ctxOf(train: Peer[]): Ctx {
   const ages = train.filter((p) => p.ageDays != null).map((p) => Math.log(p.ageDays as number));
+  const lt = train.map((p) => p.logTvl);
   return {
-    medLogTvl: median(train.map((p) => p.logTvl)),
+    medLogTvl: median(lt),
     medLogAge: ages.length ? median(ages) : 0,
+    q25LogTvl: quantile(lt, 0.25),
+    q75LogTvl: quantile(lt, 0.75),
   };
 }
 
@@ -114,17 +132,29 @@ const growthFrac = (r: RowLike): number => winsor((r.growth ?? 0) / 100, -0.9, 2
 const logAge = (r: RowLike, ctx: Ctx): number =>
   (r.ageDays != null ? Math.log(r.ageDays) : ctx.medLogAge) - ctx.medLogAge;
 
-const TERMS: Record<string, { label: string; cols: (r: RowLike, ctx: Ctx) => number[] }> = {
-  size: { label: 'log TVL (size)', cols: (r, c) => [r.logTvl - c.medLogTvl] },
-  hinge: { label: 'size hinge above the peer median', cols: (r, c) => [Math.max(0, r.logTvl - c.medLogTvl)] },
-  quad: { label: 'size squared (curvature)', cols: (r, c) => [(r.logTvl - c.medLogTvl) ** 2] },
-  growth: { label: '7-day TVL growth', cols: (r) => [growthFrac(r)] },
-  age: { label: 'log age with no token', cols: (r, c) => [logAge(r, c)] },
-  chains: { label: 'log chain count', cols: (r) => [Math.log(r.chains)] },
-  growthXsize: { label: 'growth x size', cols: (r, c) => [growthFrac(r) * (r.logTvl - c.medLogTvl)] },
-  ageXband: { label: 'age x large-size band', cols: (r, c) => [logAge(r, c) * (r.logTvl > c.medLogTvl ? 1 : 0)] },
+const TERMS: Record<string, { label: string; colLabels: string[]; cols: (r: RowLike, ctx: Ctx) => number[] }> = {
+  size: { label: 'log TVL (size)', colLabels: ['log TVL (size)'], cols: (r, c) => [r.logTvl - c.medLogTvl] },
+  hinge: { label: 'size hinge above the peer median', colLabels: ['size hinge above the peer median'], cols: (r, c) => [Math.max(0, r.logTvl - c.medLogTvl)] },
+  quad: { label: 'size squared (curvature)', colLabels: ['size squared (curvature)'], cols: (r, c) => [(r.logTvl - c.medLogTvl) ** 2] },
+  growth: { label: '7-day TVL growth', colLabels: ['7-day TVL growth'], cols: (r) => [growthFrac(r)] },
+  age: { label: 'log age with no token', colLabels: ['log age with no token'], cols: (r, c) => [logAge(r, c)] },
+  chains: { label: 'log chain count', colLabels: ['log chain count'], cols: (r) => [Math.log(r.chains)] },
+  growthXsize: { label: 'growth x size', colLabels: ['growth x size'], cols: (r, c) => [growthFrac(r) * (r.logTvl - c.medLogTvl)] },
+  ageXband: { label: 'age x large-size band', colLabels: ['age x large-size band'], cols: (r, c) => [logAge(r, c) * (r.logTvl > c.medLogTvl ? 1 : 0)] },
+  hingeLo: { label: 'size hinge below the lower quartile', colLabels: ['size hinge below the lower quartile'], cols: (r, c) => [Math.min(0, r.logTvl - c.q25LogTvl)] },
+  hingeHi: { label: 'size hinge above the upper quartile', colLabels: ['size hinge above the upper quartile'], cols: (r, c) => [Math.max(0, r.logTvl - c.q75LogTvl)] },
+  growthXage: { label: 'growth x age', colLabels: ['growth x age'], cols: (r, c) => [growthFrac(r) * logAge(r, c)] },
+  chainsXsize: { label: 'chain count x size', colLabels: ['chain count x size'], cols: (r, c) => [Math.log(r.chains) * (r.logTvl - c.medLogTvl)] },
+  bandQ: {
+    label: 'size band (quartile steps)', colLabels: ['size band 2 (25th-50th pct)', 'size band 3 (50th-75th pct)', 'size band 4 (top quartile)'],
+    cols: (r, c) => [
+      r.logTvl >= c.q25LogTvl && r.logTvl < c.medLogTvl ? 1 : 0,
+      r.logTvl >= c.medLogTvl && r.logTvl < c.q75LogTvl ? 1 : 0,
+      r.logTvl >= c.q75LogTvl ? 1 : 0,
+    ],
+  },
 };
-const EXTRA_TERMS = ['hinge', 'quad', 'growth', 'age', 'chains', 'growthXsize', 'ageXband'];
+const EXTRA_TERMS = ['hinge', 'quad', 'growth', 'age', 'chains', 'growthXsize', 'ageXband', 'hingeLo', 'hingeHi', 'growthXage', 'chainsXsize', 'bandQ'];
 
 // ------------------------------------------------------- linear algebra
 
@@ -161,6 +191,7 @@ function fitWeighted(X: number[][], y: number[], w: number[], ridge = 1e-8): num
 }
 
 const fitOLS = (X: number[][], y: number[]): number[] => fitWeighted(X, y, X.map(() => 1));
+const dot = (x: number[], beta: number[]): number => x.reduce((s, v, j) => s + v * beta[j], 0);
 
 // Least-absolute-deviation fit by iteratively reweighted least squares:
 // the tests score mean absolute error, so a fit that minimises squared
@@ -168,7 +199,22 @@ const fitOLS = (X: number[][], y: number[]): number[] => fitWeighted(X, y, X.map
 function fitL1(X: number[][], y: number[]): number[] {
   let beta = fitOLS(X, y);
   for (let it = 0; it < 40; it++) {
-    const w = X.map((xi, i) => 1 / Math.max(Math.abs(y[i] - xi.reduce((s, v, j) => s + v * beta[j], 0)), 0.05));
+    const w = X.map((xi, i) => 1 / Math.max(Math.abs(y[i] - dot(xi, beta)), 0.05));
+    beta = fitWeighted(X, y, w);
+  }
+  return beta;
+}
+
+// Huber fit: least squares with iteratively reweighted rows, so a handful
+// of extreme peers cannot drag the line the way they drag least squares,
+// without discarding them the way a hard trim would.
+function fitHuber(X: number[][], y: number[]): number[] {
+  let beta = fitOLS(X, y);
+  for (let it = 0; it < 30; it++) {
+    const res = X.map((xi, i) => y[i] - dot(xi, beta));
+    const mad = median(res.map((r) => Math.abs(r - median(res)))) || 1e-6;
+    const k = 1.345 * 1.4826 * mad;
+    const w = res.map((r) => (Math.abs(r) <= k ? 1 : k / Math.abs(r)));
     beta = fitWeighted(X, y, w);
   }
   return beta;
@@ -179,49 +225,111 @@ function fitL1(X: number[][], y: number[]): number[] {
 export interface ModelSpec {
   terms: string[];
   poolLambda: number | null; // category offsets, shrunk: sum of residuals / (n + lambda)
+  slopeLambda: number | null; // category size-slopes, shrunk: sum of x*resid / (sum of x^2 + lambda)
   minMcap: number; // training hygiene: peers below this recorded cap carry no pricing signal
-  fit: 'ols' | 'l1';
+  fit: 'ols' | 'l1' | 'huber' | 'ridge';
+  ridge: number; // ridge penalty when fit is 'ridge'
   target: 'ratio' | 'mcap';
+  peerCats: 'all' | 'boardish'; // 'boardish' trains only on categories the board itself may rank
+  winsor: number; // one-sided quantile for winsorising the training target (0 = off)
 }
+
+const baseSpec = (): ModelSpec => ({
+  terms: ['size'], poolLambda: null, slopeLambda: null, minMcap: 0,
+  fit: 'ols', ridge: 0, target: 'ratio', peerCats: 'all', winsor: 0,
+});
 
 interface Fitted {
   predict: (r: RowLike & { cat: string }) => number; // predicted log(mcap / TVL), unclamped
+  explain: (r: RowLike & { cat: string }) => {
+    intercept: number;
+    termContribs: { term: string; label: string; value: number }[];
+    catOffset: number;
+    catSlopeAdj: number;
+  };
   beta: number[];
   catOffsets: Map<string, { offset: number; n: number }>;
+  catSlopes: Map<string, { slope: number; n: number }>;
   ctx: Ctx;
   trainUsed: number;
 }
 
 function fitModel(spec: ModelSpec, peers: Peer[], trainIdx: number[]): Fitted {
-  let train = trainIdx.map((i) => peers[i]).filter((p) => p.mcap >= spec.minMcap);
-  if (train.length < 8) train = trainIdx.map((i) => peers[i]);
+  let idx = trainIdx.filter((i) => peers[i].mcap >= spec.minMcap);
+  if (spec.peerCats === 'boardish') idx = idx.filter((i) => !EXCLUDED_CATEGORIES.has(peers[i].cat));
+  if (idx.length < 8) idx = trainIdx;
+  const train = idx.map((i) => peers[i]);
   const ctx = ctxOf(train);
   const X = train.map((p) => [1, ...spec.terms.flatMap((t) => TERMS[t].cols(p, ctx))]);
-  const y = train.map((p) => (spec.target === 'ratio' ? p.yRatio : p.yMcap));
-  const beta = spec.fit === 'l1' ? fitL1(X, y) : fitOLS(X, y);
+  let y = train.map((p) => (spec.target === 'ratio' ? p.yRatio : p.yMcap));
+  if (spec.winsor > 0) {
+    const lo = quantile(y, spec.winsor);
+    const hi = quantile(y, 1 - spec.winsor);
+    y = y.map((v) => winsor(v, lo, hi));
+  }
+  let beta: number[];
+  if (spec.fit === 'l1') beta = fitL1(X, y);
+  else if (spec.fit === 'huber') beta = fitHuber(X, y);
+  else if (spec.fit === 'ridge') beta = fitWeighted(X, y, X.map(() => 1), spec.ridge);
+  else beta = fitOLS(X, y);
+  const resid = train.map((p, k) => y[k] - dot(X[k], beta));
   const catOffsets = new Map<string, { offset: number; n: number }>();
   if (spec.poolLambda != null) {
     const sums = new Map<string, { sum: number; n: number }>();
     train.forEach((p, k) => {
-      const pred = X[k].reduce((s, v, j) => s + v * beta[j], 0);
-      const resid = (spec.target === 'ratio' ? p.yRatio : p.yMcap) - pred;
       const cur = sums.get(p.cat) ?? { sum: 0, n: 0 };
-      cur.sum += resid;
+      cur.sum += resid[k];
       cur.n += 1;
       sums.set(p.cat, cur);
     });
     for (const [cat, { sum, n }] of sums) catOffsets.set(cat, { offset: sum / (n + spec.poolLambda), n });
   }
+  const catSlopes = new Map<string, { slope: number; n: number }>();
+  if (spec.slopeLambda != null) {
+    const sums = new Map<string, { sxr: number; sxx: number; n: number }>();
+    train.forEach((p, k) => {
+      const x = p.logTvl - ctx.medLogTvl;
+      const r = resid[k] - (catOffsets.get(p.cat)?.offset ?? 0);
+      const cur = sums.get(p.cat) ?? { sxr: 0, sxx: 0, n: 0 };
+      cur.sxr += x * r;
+      cur.sxx += x * x;
+      cur.n += 1;
+      sums.set(p.cat, cur);
+    });
+    for (const [cat, { sxr, sxx, n }] of sums) catSlopes.set(cat, { slope: sxr / (sxx + spec.slopeLambda), n });
+  }
   return {
     beta,
     catOffsets,
+    catSlopes,
     ctx,
     trainUsed: train.length,
     predict: (r) => {
       const x = [1, ...spec.terms.flatMap((t) => TERMS[t].cols(r, ctx))];
-      let pred = x.reduce((s, v, j) => s + v * beta[j], 0);
+      let pred = dot(x, beta);
       pred += catOffsets.get(r.cat)?.offset ?? 0;
+      pred += (catSlopes.get(r.cat)?.slope ?? 0) * (r.logTvl - ctx.medLogTvl);
       return spec.target === 'ratio' ? pred : pred - r.logTvl;
+    },
+    explain: (r) => {
+      // Per-term contributions, so a row's printed arithmetic adds up:
+      // intercept + each term + the two category layers = the prediction
+      // (before clamping to the peers' observed multiple range).
+      const termContribs: { term: string; label: string; value: number }[] = [];
+      let k = 1;
+      for (const t of spec.terms) {
+        const cols = TERMS[t].cols(r, ctx);
+        let v = 0;
+        for (let j = 0; j < cols.length; j++) v += beta[k + j] * cols[j];
+        termContribs.push({ term: t, label: TERMS[t].label, value: v });
+        k += cols.length;
+      }
+      return {
+        intercept: beta[0],
+        termContribs,
+        catOffset: catOffsets.get(r.cat)?.offset ?? 0,
+        catSlopeAdj: (catSlopes.get(r.cat)?.slope ?? 0) * (r.logTvl - ctx.medLogTvl),
+      };
     },
   };
 }
@@ -265,105 +373,151 @@ export interface ValueModel {
   fitted: Fitted;
   selection: SelectionRow[];
   finalScore: { loo: number; wf: number }; // the adopted model's own two test scores
-  reference: { loo: number; wf: number }; // the size-only model (the previous entry's)
+  reference: { loo: number; wf: number }; // the size-only model (radar-3's)
   baseline: { loo: number; wf: number };
   looResiduals: { resid: number; cat: string }[];
-  range: { lo: number; hi: number; coverage: number; plainLo: number; plainHi: number; plainCoverage: number; target: number };
+  range: {
+    lo: number; hi: number; coverage: number;
+    plainLo: number; plainHi: number; plainCoverage: number; target: number;
+    coverageSmall: number; coverageLarge: number; // split at the peers' median TVL
+  };
 }
 
 const specLabel = (s: ModelSpec): string => {
   const parts = s.terms.length ? s.terms.map((t) => TERMS[t].label).join(' + ') : 'intercept only';
-  const pool = s.poolLambda != null ? ` + category layer (shrinkage ${s.poolLambda})` : '';
+  const pool = s.poolLambda != null ? ` + category offsets (shrinkage ${s.poolLambda})` : '';
+  const slope = s.slopeLambda != null ? ` + category slopes (shrinkage ${s.slopeLambda})` : '';
   const hyg = s.minMcap > 0 ? `, fit on peers >= $${(s.minMcap / 1000).toFixed(0)}k` : '';
-  const fit = s.fit === 'l1' ? ', least-absolute-deviation fit' : '';
+  const cats = s.peerCats === 'boardish' ? ', board categories only' : '';
+  const win = s.winsor > 0 ? `, target winsorised at ${(s.winsor * 100).toFixed(0)}%` : '';
+  const fit = s.fit === 'l1' ? ', least-absolute-deviation fit'
+    : s.fit === 'huber' ? ', Huber robust fit'
+    : s.fit === 'ridge' ? `, ridge fit (penalty ${s.ridge})` : '';
   const tgt = s.target === 'mcap' ? ', target log market cap' : '';
-  return parts + pool + hyg + fit + tgt;
+  return parts + pool + slope + hyg + cats + win + fit + tgt;
 };
+
+// The one adoption rule, applied at every stage: a candidate replaces the
+// current model only if it beats it on BOTH held-out tests by more than
+// floating-point dust (0.0005), or beats leave-one-out by a real margin
+// (0.004) while walk-forward does not slip by more than 0.002. When several
+// candidates in a stage clear the rule, the one with the best leave-one-out
+// is adopted; the rest are published as dropped.
+function clearsRule(c: { loo: number; wf: number }, cur: { loo: number; wf: number }): 'pareto' | 'bigwin' | null {
+  if (c.loo <= cur.loo - 0.0005 && c.wf <= cur.wf - 0.0005) return 'pareto';
+  if (c.loo <= cur.loo - 0.004 && c.wf <= cur.wf + 0.002) return 'bigwin';
+  return null;
+}
 
 function selectValueModel(peers: Peer[], ratioMin: number, ratioMax: number): ValueModel {
   const selection: SelectionRow[] = [];
   const ev = (spec: ModelSpec) => evaluate(spec, peers, ratioMin, ratioMax);
-  const baseSpec: ModelSpec = { terms: [], poolLambda: null, minMcap: 0, fit: 'ols', target: 'ratio' };
-  const baseline = ev(baseSpec);
-  selection.push({ stage: 'reference', label: specLabel(baseSpec), ...baseline, verdict: 'the floor every model must beat' });
-  const refSpec: ModelSpec = { terms: ['size'], poolLambda: null, minMcap: 0, fit: 'ols', target: 'ratio' };
+  const interceptSpec: ModelSpec = { ...baseSpec(), terms: [] };
+  const baseline = ev(interceptSpec);
+  selection.push({ stage: 'reference', label: specLabel(interceptSpec), ...baseline, verdict: 'the floor every model must beat' });
+  const refSpec = baseSpec();
   const reference = ev(refSpec);
-  selection.push({ stage: 'reference', label: specLabel(refSpec) + ' — the previous entry’s model', ...reference, verdict: 'reference' });
+  selection.push({ stage: 'reference', label: specLabel(refSpec) + ' — the model radar-3 shipped', ...reference, verdict: 'reference' });
 
-  // A candidate is adopted only if it beats the current model on
-  // leave-one-out by a real margin and does not lose walk-forward.
-  const ADOPT_LOO = 0.004;
-  const ADOPT_WF_SLACK = 0.002;
   let current: ModelSpec = refSpec;
   let currentScore = reference;
 
-  // Stage B: the category layer — pooled category offsets over the size
-  // term, crossed with the training-hygiene floor on recorded market cap.
-  let bestB: { spec: ModelSpec; score: { loo: number; wf: number } } | null = null;
+  // One stage: evaluate every candidate against the current model, adopt
+  // the best leave-one-out among those that clear the adoption rule.
+  const runStage = (stage: string, candidates: ModelSpec[], keptWhy: string): void => {
+    const scored = candidates.map((spec) => ({ spec, score: ev(spec) }));
+    const start = selection.length;
+    for (const { spec, score } of scored) {
+      selection.push({ stage, label: specLabel(spec), ...score, verdict: 'tested' });
+    }
+    const qualifiers = scored.filter(({ score }) => clearsRule(score, currentScore) != null);
+    if (!qualifiers.length) {
+      for (let i = start; i < selection.length; i++) {
+        selection[i].verdict = 'dropped — did not clear the adoption rule against the current model';
+      }
+      return;
+    }
+    qualifiers.sort((a, b) => a.score.loo - b.score.loo);
+    const winner = qualifiers[0];
+    const how = clearsRule(winner.score, currentScore);
+    for (let i = start; i < selection.length; i++) {
+      const row = selection[i];
+      if (row.label === specLabel(winner.spec)) {
+        row.verdict = `kept — ${keptWhy}; clears the rule (${how === 'pareto' ? 'better on both tests' : 'leave-one-out better by a real margin, walk-forward held'})`;
+      } else if (scored.some(({ spec, score }) => specLabel(spec) === row.label && clearsRule(score, currentScore) != null)) {
+        row.verdict = 'dropped — cleared the rule, but a sibling in its stage scored better on leave-one-out';
+      } else {
+        row.verdict = 'dropped — did not clear the adoption rule against the current model';
+      }
+    }
+    current = winner.spec;
+    currentScore = winner.score;
+  };
+
+  // Stage B: the category offset layer — pooled category offsets over the
+  // size term, crossed with the training-hygiene floor on recorded cap.
+  const stageB: ModelSpec[] = [];
   for (const minMcap of [0, 100_000, 250_000]) {
     for (const poolLambda of [4, 8, 16, 32]) {
-      const spec: ModelSpec = { terms: ['size'], poolLambda, minMcap, fit: 'ols', target: 'ratio' };
-      const score = ev(spec);
-      const isBest = bestB == null || score.loo < bestB.score.loo;
-      if (isBest) bestB = { spec, score };
-      selection.push({ stage: 'category layer', label: specLabel(spec), ...score, verdict: 'tested' });
+      stageB.push({ ...baseSpec(), poolLambda, minMcap });
     }
   }
-  if (bestB && bestB.score.loo <= currentScore.loo - ADOPT_LOO && bestB.score.wf <= currentScore.wf + ADOPT_WF_SLACK) {
-    for (const row of selection) if (row.stage === 'category layer' && row.label === specLabel(bestB.spec)) row.verdict = 'kept — best of its stage on leave-one-out, walk-forward holds';
-    for (const row of selection) if (row.stage === 'category layer' && row.verdict === 'tested') row.verdict = 'dropped — a sibling setting scored better';
-    current = bestB.spec;
-    currentScore = bestB.score;
-  } else {
-    for (const row of selection) if (row.stage === 'category layer') row.verdict = 'dropped — no setting beat the reference on both tests';
-  }
+  runStage('category offsets', stageB, 'best of the offset grid');
 
   // Stage C: one extra term at a time on top of the current model,
   // greedily, at most two adoptions.
   const remaining = [...EXTRA_TERMS];
   for (let round = 0; round < 2; round++) {
-    let bestC: { term: string; spec: ModelSpec; score: { loo: number; wf: number } } | null = null;
-    for (const term of remaining) {
-      const spec: ModelSpec = { ...current, terms: [...current.terms, term] };
-      const score = ev(spec);
-      if (bestC == null || score.loo < bestC.score.loo) bestC = { term, spec, score };
-      selection.push({ stage: 'extra term', label: specLabel(spec), ...score, verdict: 'tested' });
-    }
-    if (bestC && bestC.score.loo <= currentScore.loo - ADOPT_LOO && bestC.score.wf <= currentScore.wf + ADOPT_WF_SLACK) {
-      for (const row of selection) if (row.stage === 'extra term' && row.label === specLabel(bestC.spec)) row.verdict = 'kept — improves leave-one-out, walk-forward holds';
-      for (const row of selection) if (row.stage === 'extra term' && row.verdict === 'tested') row.verdict = 'dropped — leave-one-out did not improve enough';
-      current = bestC.spec;
-      currentScore = bestC.score;
-      remaining.splice(remaining.indexOf(bestC.term), 1);
-    } else {
-      for (const row of selection) if (row.stage === 'extra term' && row.verdict === 'tested') row.verdict = 'dropped — leave-one-out did not improve enough, or walk-forward worsened';
-      break;
-    }
+    const before = current;
+    runStage('extra term', remaining.map((t) => ({ ...current, terms: [...current.terms, t] })), 'the round’s best extra term');
+    if (current === before) break;
+    const adopted = current.terms[current.terms.length - 1];
+    remaining.splice(remaining.indexOf(adopted), 1);
   }
 
-  // Stage D: the same terms under a least-absolute-deviation fit, and
-  // under the alternative target (log market cap instead of the ratio).
-  // A variant must win by a real margin: the two targets are the same
-  // model reparameterised, so their scores agree to rounding and a
-  // hair's-breadth "win" would be floating-point noise, not evidence.
-  for (const variant of [{ fit: 'l1' as const, target: current.target }, { fit: current.fit, target: 'mcap' as const }]) {
-    const spec: ModelSpec = { ...current, ...variant };
-    const score = ev(spec);
-    const identical = Math.abs(score.loo - currentScore.loo) <= 0.0005 && Math.abs(score.wf - currentScore.wf) <= 0.0005;
-    const better = !identical && score.loo <= currentScore.loo - 0.0005 && score.wf <= currentScore.wf + ADOPT_WF_SLACK;
-    selection.push({
-      stage: 'fit variant', label: specLabel(spec), ...score,
-      verdict: better
-        ? 'kept — better leave-one-out, walk-forward holds'
-        : identical
-          ? 'dropped — scores identical to the adopted model: the two targets are one model reparameterised'
-          : 'dropped — walk-forward worsens or leave-one-out does not improve',
-    });
-    if (better) {
-      current = spec;
-      currentScore = score;
+  // Stage D: the category slope layer — each category also gets its own
+  // size slope, shrunk toward the global slope — tried on top of the
+  // adopted layers, and on its own (offsets off) for comparison.
+  const stageD: ModelSpec[] = [8, 16, 32, 48, 64].map((slopeLambda) => ({ ...current, slopeLambda }));
+  stageD.push({ ...current, poolLambda: null, slopeLambda: 32 });
+  stageD.push({ ...current, poolLambda: null, slopeLambda: 64 });
+  runStage('category slopes', stageD, 'best of the slope grid');
+
+  // Stage E: re-cross the offset layer now that the later layers exist —
+  // a lighter or heavier offset shrinkage, or the higher hygiene floor,
+  // with everything else kept.
+  const stageE: ModelSpec[] = [];
+  for (const poolLambda of [4, 16]) {
+    if (poolLambda !== current.poolLambda) stageE.push({ ...current, poolLambda });
+  }
+  for (const poolLambda of [4, 8]) {
+    if (!(poolLambda === current.poolLambda && current.minMcap === 250_000)) {
+      stageE.push({ ...current, poolLambda, minMcap: 250_000 });
     }
   }
+  if (stageE.length) runStage('layer re-cross', stageE, 'best of the re-cross');
+
+  // Stage F: the fit itself — least absolute deviation, Huber, ridge at
+  // two penalties, and the alternative target (log market cap instead of
+  // the ratio). The two targets are the same model reparameterised, so a
+  // hair's-breadth difference is floating-point dust, not evidence: the
+  // rule's 0.0005 dust margin is what keeps the twin out.
+  const stageF: ModelSpec[] = [
+    { ...current, fit: 'l1' },
+    { ...current, fit: 'huber' },
+    { ...current, fit: 'ridge', ridge: 3 },
+    { ...current, fit: 'ridge', ridge: 30 },
+    { ...current, target: 'mcap' },
+  ].filter((s) => !(s.fit === current.fit && s.target === current.target));
+  runStage('fit variant', stageF, 'best of the fit variants');
+
+  // Stage G: training hygiene — restrict the peer set to the categories
+  // the board itself may rank, or winsorise the training target.
+  const stageG: ModelSpec[] = [
+    { ...current, peerCats: 'boardish' },
+    { ...current, winsor: 0.01 },
+  ];
+  runStage('training hygiene', stageG, 'best of the hygiene variants');
 
   const fitted = fitModel(current, peers, peers.map((_, i) => i));
   const clamp = (v: number): number => Math.min(ratioMax, Math.max(ratioMin, v));
@@ -382,6 +536,15 @@ function selectValueModel(peers: Peer[], ratioMin: number, ratioMax: number): Va
   const plainHi = sorted[Math.min(n - 1, Math.floor(0.95 * n))];
   const cover = (a: number, b: number): number =>
     looResiduals.filter((r) => r.resid >= a && r.resid <= b).length / n;
+  const medTvl = median(peers.map((p) => p.tvl));
+  const coverSplit = (small: boolean): number => {
+    const sub = peers.filter((p) => (p.tvl < medTvl) === small);
+    const hits = sub.filter((p) => {
+      const r = looResiduals[peers.indexOf(p)].resid;
+      return r >= lo && r <= hi;
+    }).length;
+    return sub.length ? hits / sub.length : NaN;
+  };
   return {
     spec: current,
     fitted,
@@ -394,6 +557,8 @@ function selectValueModel(peers: Peer[], ratioMin: number, ratioMax: number): Va
       lo, hi, coverage: cover(lo, hi),
       plainLo, plainHi, plainCoverage: cover(plainLo, plainHi),
       target: 0.9,
+      coverageSmall: coverSplit(true),
+      coverageLarge: coverSplit(false),
     },
   };
 }
@@ -405,6 +570,7 @@ interface OddsRow {
   ageBand: string;
   tvlBand: string;
   has: number;
+  fitted: number; // the value model's fitted log ratio for this protocol (leave-one-out for peers)
 }
 
 const ageBandOf = (ageDays: number | null): string =>
@@ -412,20 +578,53 @@ const ageBandOf = (ageDays: number | null): string =>
 const tvlBandOf = (tvl: number): string =>
   tvl < 1e7 ? '<$10M' : tvl < 5e7 ? '$10-50M' : tvl < 2e8 ? '$50-200M' : '$200M+';
 
+export interface IsoBlock { from: number; to: number; value: number; n: number; actual: number }
+export interface OddsCandidate { label: string; brier: number; adopted: boolean }
+
 export interface OddsModel {
   weight: number;
   minCell: number;
-  brier: number;
+  brier: number; // the adopted pipeline's honest (second-level) leave-one-out Brier
+  rawBrier: number; // the cell model alone, leave-one-out
   baseRate: number;
   baseBrier: number;
   grid: { weight: number; minCell: number; brier: number }[];
   calibration: { meanPred: number; actual: number; n: number }[];
-  predict: (cat: string, ageBand: string, tvlBand: string) => number;
+  candidates: OddsCandidate[];
+  method: string;
+  isoBlocks: IsoBlock[];
+  predict: (cat: string, ageBand: string, tvlBand: string, fitted: number) => number;
 }
+
+// Isotonic regression by pool-adjacent-violators: the least-squares
+// monotone recalibration of a set of predictions against their outcomes.
+function fitIsotonic(xs: number[], ys: number[]): { x0: number; x1: number; value: number; n: number; sum: number }[] {
+  const pairs = xs.map((x, i) => ({ x, y: ys[i] })).sort((a, b) => a.x - b.x);
+  const blocks: { x0: number; x1: number; value: number; n: number; sum: number }[] = [];
+  for (const pt of pairs) {
+    blocks.push({ x0: pt.x, x1: pt.x, value: pt.y, n: 1, sum: pt.y });
+    while (blocks.length > 1 && blocks[blocks.length - 2].value > blocks[blocks.length - 1].value) {
+      const top = blocks.pop()!;
+      const prev = blocks[blocks.length - 1];
+      prev.sum += top.sum;
+      prev.n += top.n;
+      prev.x1 = top.x1;
+      prev.value = prev.sum / prev.n;
+    }
+  }
+  return blocks;
+}
+type IsoBlocks = ReturnType<typeof fitIsotonic>;
+const applyIsotonic = (blocks: IsoBlocks, x: number): number => {
+  let v = blocks.length ? blocks[blocks.length - 1].value : 0;
+  for (const b of blocks) { if (x >= b.x0) v = b.value; }
+  return v;
+};
 
 function buildOdds(rows: OddsRow[]): OddsModel {
   const baseRate = rows.reduce((s, r) => s + r.has, 0) / rows.length;
   const rate = (set: OddsRow[]): number => (set.length ? set.reduce((s, r) => s + r.has, 0) / set.length : baseRate);
+  const bound = (p: number): number => Math.min(0.99, Math.max(0.01, p));
   const predictFrom = (train: OddsRow[], t: OddsRow, weight: number, minCell: number): number => {
     const cell = train.filter((r) => r.cat === t.cat && r.ageBand === t.ageBand && r.tvlBand === t.tvlBand);
     const ca = train.filter((r) => r.cat === t.cat && r.ageBand === t.ageBand);
@@ -437,7 +636,7 @@ function buildOdds(rows: OddsRow[]): OddsModel {
     // A finite record never proves a probability of exactly 0 or 1: when
     // every look-alike in the fallback group sits on one side, the raw
     // smoothing formula returns the boundary itself. Bound it.
-    return Math.min(0.99, Math.max(0.01, p));
+    return bound(p);
   };
   const grid: OddsModel['grid'] = [];
   let best: { weight: number; minCell: number; brier: number } | null = null;
@@ -454,11 +653,11 @@ function buildOdds(rows: OddsRow[]): OddsModel {
     }
   }
   const chosen = best!;
-  const looPreds = rows.map((t, i) => ({
-    p: predictFrom(rows.filter((_, j) => j !== i), t, chosen.weight, chosen.minCell),
-    has: t.has,
-  }));
-  const sortedPreds = [...looPreds].sort((a, b) => a.p - b.p);
+  const cellLoo = rows.map((t, i) => predictFrom(rows.filter((_, j) => j !== i), t, chosen.weight, chosen.minCell));
+  const brierOf = (preds: number[]): number => preds.reduce((s, p, i) => s + (p - rows[i].has) ** 2, 0) / rows.length;
+
+  // Calibration of the raw cell model, by predicted decile (as measured).
+  const sortedPreds = cellLoo.map((p, i) => ({ p, has: rows[i].has })).sort((a, b) => a.p - b.p);
   const calibration: OddsModel['calibration'] = [];
   for (let d = 0; d < 10; d++) {
     const g = sortedPreds.slice(Math.floor((d * rows.length) / 10), Math.floor(((d + 1) * rows.length) / 10));
@@ -468,15 +667,119 @@ function buildOdds(rows: OddsRow[]): OddsModel {
       n: g.length,
     });
   }
+
+  // --- recalibration candidates, each scored honestly -------------------
+  // A recalibration is scored by a SECOND level of leave-one-out: the
+  // recalibrator for a held-out protocol is fitted on the other protocols'
+  // leave-one-out predictions only, then applied to the held-out one.
+  const secondLevelBrier = (fitApply: (trainPreds: number[], trainHas: number[], x: number) => number, preds: number[]): number => {
+    let s = 0;
+    rows.forEach((t, i) => {
+      const trainPreds = preds.filter((_, j) => j !== i);
+      const trainHas = rows.filter((_, j) => j !== i).map((r) => r.has);
+      s += (bound(fitApply(trainPreds, trainHas, preds[i])) - t.has) ** 2;
+    });
+    return s / rows.length;
+  };
+  // fitted-value bands (quartiles of the value model's fitted log ratio)
+  const sortedFit = [...rows.map((r) => r.fitted)].sort((a, b) => a - b);
+  const fq = (f: number): number => sortedFit[Math.min(sortedFit.length - 1, Math.floor(f * sortedFit.length))];
+  const bandOf = (v: number): number => (v < fq(0.25) ? 0 : v < fq(0.5) ? 1 : v < fq(0.75) ? 2 : 3);
+  const bands = rows.map((r) => bandOf(r.fitted));
+  const blendLoo = (alpha: number): number[] => rows.map((t, i) => {
+    const others = rows.filter((r, j) => j !== i && bands[j] === bands[i]);
+    const pBand = (others.reduce((x, r) => x + r.has, 0) + 10 * baseRate) / (others.length + 10);
+    return bound((1 - alpha) * cellLoo[i] + alpha * bound(pBand));
+  });
+  const plattFit = (xs: number[], ys: number[]): { a: number; b: number } => {
+    const logit = (p: number): number => Math.log(p / (1 - p));
+    let a = 0;
+    let b = 0;
+    const X = xs.map(logit);
+    for (let it = 0; it < 60; it++) {
+      let g0 = 0, g1 = 0, h00 = 0, h01 = 0, h11 = 0;
+      X.forEach((x, i) => {
+        const z = a + b * x;
+        const p = 1 / (1 + Math.exp(-z));
+        const w = p * (1 - p);
+        const d = p - ys[i];
+        g0 += d; g1 += d * x; h00 += w; h01 += w * x; h11 += w * x * x;
+      });
+      const det = h00 * h11 - h01 * h01 || 1e-12;
+      const da = (h11 * g0 - h01 * g1) / det;
+      const db = (h00 * g1 - h01 * g0) / det;
+      a -= da; b -= db;
+      if (Math.abs(da) + Math.abs(db) < 1e-10) break;
+    }
+    return { a, b };
+  };
+  const logit = (p: number): number => Math.log(p / (1 - p));
+
+  const blend15 = blendLoo(0.15);
+  const blend30 = blendLoo(0.3);
+  const candDefs: { label: string; brier: number; kind: string }[] = [
+    { label: 'cell model alone', brier: chosen.brier, kind: 'cell' },
+    { label: 'cell + fitted-value band blend (15%)', brier: brierOf(blend15), kind: 'blend15' },
+    { label: 'cell + fitted-value band blend (30%)', brier: brierOf(blend30), kind: 'blend30' },
+    {
+      label: 'cell + Platt recalibration', kind: 'platt',
+      brier: secondLevelBrier((tp, th, x) => { const { a, b } = plattFit(tp, th); return 1 / (1 + Math.exp(-(a + b * logit(x)))); }, cellLoo),
+    },
+    {
+      label: 'cell + isotonic recalibration', kind: 'isotonic',
+      brier: secondLevelBrier((tp, th, x) => applyIsotonic(fitIsotonic(tp, th), x), cellLoo),
+    },
+    {
+      label: 'blend (15%) + isotonic recalibration', kind: 'blend15isotonic',
+      brier: secondLevelBrier((tp, th, x) => applyIsotonic(fitIsotonic(tp, th), x), blend15),
+    },
+  ];
+  candDefs.sort((a, b) => a.brier - b.brier);
+  const winner = candDefs[0];
+  const adoptedKind = winner.brier <= chosen.brier - 0.0005 ? winner.kind : 'cell';
+  const adoptedBrier = adoptedKind === 'cell' ? chosen.brier : winner.brier;
+  const candidates: OddsCandidate[] = candDefs.map((c) => ({
+    label: c.label, brier: c.brier, adopted: c.kind === adoptedKind,
+  }));
+  const method = (candDefs.find((c) => c.kind === adoptedKind) ?? candDefs[0]).label;
+
+  // The shipped recalibrator is fitted on ALL leave-one-out predictions
+  // (the standard stacking arrangement: the map is trained on out-of-fold
+  // predictions, then applied to the full-data cell predictions).
+  const shipPreds = adoptedKind.startsWith('blend') ? blend15 : cellLoo;
+  const isoFull = adoptedKind.includes('isotonic') ? fitIsotonic(shipPreds, rows.map((r) => r.has)) : null;
+  const plattFull = adoptedKind === 'platt' ? plattFit(cellLoo, rows.map((r) => r.has)) : null;
+  const isoBlocks: IsoBlock[] = isoFull
+    ? isoFull.map((b) => ({ from: b.x0, to: b.x1, value: b.value, n: b.n, actual: b.sum / b.n }))
+    : [];
+  const blendAlpha = adoptedKind.startsWith('blend') ? 0.15 : 0;
+
+  const predict = (cat: string, ageBand: string, tvlBand: string, fitted: number): number => {
+    let p = predictFrom(rows, { cat, ageBand, tvlBand, has: 0, fitted }, chosen.weight, chosen.minCell);
+    if (blendAlpha > 0) {
+      const band = bandOf(fitted);
+      const inBand = rows.filter((r, j) => bands[j] === band);
+      const pBand = (inBand.reduce((x, r) => x + r.has, 0) + 10 * baseRate) / (inBand.length + 10);
+      p = bound((1 - blendAlpha) * p + blendAlpha * bound(pBand));
+    }
+    if (isoFull) p = applyIsotonic(isoFull, p);
+    if (plattFull) p = 1 / (1 + Math.exp(-(plattFull.a + plattFull.b * logit(p))));
+    return bound(p);
+  };
+
   return {
     weight: chosen.weight,
     minCell: chosen.minCell,
-    brier: chosen.brier,
+    brier: adoptedBrier,
+    rawBrier: chosen.brier,
     baseRate,
     baseBrier: rows.reduce((s, r) => s + (baseRate - r.has) ** 2, 0) / rows.length,
     grid,
     calibration,
-    predict: (cat, ageBand, tvlBand) => predictFrom(rows, { cat, ageBand, tvlBand, has: 0 }, chosen.weight, chosen.minCell),
+    candidates,
+    method,
+    isoBlocks,
+    predict,
   };
 }
 
@@ -621,6 +924,8 @@ function farmPlan(p: Protocol, implied: number, odds: number): FarmPlan {
 
 // ------------------------------------------------------------------ board
 
+export interface PeerComp { slug: string; name: string; tvl_usd: number; mcap_usd: number; multiple: number }
+
 export interface BoardRow {
   slug: string;
   name: string;
@@ -641,7 +946,23 @@ export interface BoardRow {
   min_capital: number;
   gas_usd: number;
   tiers: FarmPlan['tiers'];
-  breakdown: { base: number; categoryOffset: number; predictedLogRatio: number };
+  peers: PeerComp[];
+  breakdown: {
+    intercept: number;
+    terms: { term: string; label: string; value: number }[]; // each term's contribution to the log ratio
+    categoryOffset: number;
+    categorySlope: number; // the slope layer's contribution for this row
+    predictedLogRatio: number; // the clamped prediction the implied value uses
+  };
+}
+
+export interface SensitivityRow {
+  slug: string;
+  name: string;
+  rank: number;
+  implied_value_usd: number;
+  down: { tvFactor: number; implied_value_usd: number; rank: number };
+  up: { tvFactor: number; implied_value_usd: number; rank: number };
 }
 
 export interface Radar {
@@ -649,19 +970,23 @@ export interface Radar {
   floorUsd: number;
   integrity: Integrity;
   rows: BoardRow[];
+  sensitivity: SensitivityRow[];
   model: {
     description: string;
+    peers: number; // protocols whose token already trades (the fitting universe)
+    trainUsed: number; // peers the adopted model actually trained on, after its hygiene floor
     coefficients: { name: string; value: number }[];
     selection: SelectionRow[];
     reference: { loo: number; wf: number };
     baseline: { loo: number; wf: number };
     finalScore: { loo: number; wf: number };
     range: ValueModel['range'];
-    categories: { category: string; peers: number; offset: number; multiple: number }[];
+    categories: { category: string; peers: number; offset: number; slope: number; multiple: number }[];
   };
   odds: {
-    weight: number; minCell: number; brier: number; baseRate: number; baseBrier: number;
+    weight: number; minCell: number; brier: number; rawBrier: number; baseRate: number; baseBrier: number;
     grid: OddsModel['grid']; calibration: OddsModel['calibration'];
+    candidates: OddsCandidate[]; method: string; isoBlocks: IsoBlock[];
   };
   assumptions: typeof ASSUMPTIONS;
 }
@@ -694,27 +1019,66 @@ export function buildRadar(snapshot: Snapshot): Radar {
   const ratioMax = Math.max(...peers.map((p) => p.yRatio));
   const model = selectValueModel(peers, ratioMin, ratioMax);
   const clamp = (v: number): number => Math.min(ratioMax, Math.max(ratioMin, v));
+  const rowLikeOf = (p: Protocol): RowLike & { cat: string } => ({
+    logTvl: Math.log(p.tvl_usd), growth: p.change_7d, chains: p.chains.length,
+    ageDays: ageDaysOf(p, asOfMs), cat: catOf(p),
+  });
+
+  // The value model's fitted log ratio for every protocol: leave-one-out
+  // for the peers (so the odds model's band feature never sees its own
+  // outcome), the full fit for everyone else.
+  const peerIdxBySlug = new Map(peers.map((p, i) => [p.slug, i]));
+  const fittedBySlug = new Map<string, number>();
+  for (const p of snapshot.protocols) {
+    const i = peerIdxBySlug.get(p.slug);
+    if (i == null) {
+      fittedBySlug.set(p.slug, model.fitted.predict(rowLikeOf(p)));
+    } else {
+      const trainIdx = peers.map((_, j) => j).filter((j) => j !== i);
+      fittedBySlug.set(p.slug, fitModel(model.spec, peers, trainIdx).predict(peers[i]));
+    }
+  }
 
   // odds over the whole snapshot
   const oddsRows: OddsRow[] = snapshot.protocols.map((p) => ({
     cat: catOf(p), ageBand: ageBandOf(ageDaysOf(p, asOfMs)), tvlBand: tvlBandOf(p.tvl_usd),
-    has: hasToken(p) ? 1 : 0,
+    has: hasToken(p) ? 1 : 0, fitted: fittedBySlug.get(p.slug) ?? 0,
   }));
   const odds = buildOdds(oddsRows);
 
+  // Peer comps: the three nearest live peers a reader would price this
+  // protocol against. Distance is in log TVL (size is what the multiple
+  // prices), with a half-log preference for the same category, and the
+  // categories the board itself sets aside (bridges, exchanges, staking
+  // wrappers) never serve as comps — their multiples price a different
+  // claim. Slug is the deterministic tie-break. (First version sorted
+  // category-first at any distance, which paired a $2.75B curator with an
+  // $11.8M same-category namesake — a look-alike in name only.)
+  const peerCompsOf = (p: Protocol): PeerComp[] => {
+    const lt = Math.log(p.tvl_usd);
+    return peers
+      .filter((q) => !EXCLUDED_CATEGORIES.has(q.cat))
+      .map((q) => ({
+        q,
+        score: Math.abs(q.logTvl - lt) + (q.cat === catOf(p) ? 0 : 0.5),
+      }))
+      .sort((a, b) => (a.score !== b.score ? a.score - b.score : a.q.slug < b.q.slug ? -1 : 1))
+      .slice(0, 3)
+      .map(({ q }) => ({ slug: q.slug, name: q.slug, tvl_usd: q.tvl, mcap_usd: q.mcap, multiple: q.mcap / q.tvl }));
+  };
+  const peerNameBySlug = new Map(snapshot.protocols.map((p) => [p.slug, p.name]));
+
   // board rows
   const rows: BoardRow[] = eligible.map((p) => {
-    const rowLike: RowLike & { cat: string } = {
-      logTvl: Math.log(p.tvl_usd), growth: p.change_7d, chains: p.chains.length,
-      ageDays: ageDaysOf(p, asOfMs), cat: catOf(p),
-    };
+    const rowLike = rowLikeOf(p);
     const predRaw = model.fitted.predict(rowLike);
     const pred = clamp(predRaw);
     const multiple = Math.exp(pred);
     const implied = Math.max(1, Math.round(p.tvl_usd * multiple));
-    const o = odds.predict(catOf(p), ageBandOf(ageDaysOf(p, asOfMs)), tvlBandOf(p.tvl_usd));
+    const o = odds.predict(catOf(p), ageBandOf(ageDaysOf(p, asOfMs)), tvlBandOf(p.tvl_usd), fittedBySlug.get(p.slug) ?? 0);
     const plan = farmPlan(p, implied, o);
-    const base = pred - (model.fitted.catOffsets.get(catOf(p))?.offset ?? 0);
+    const ex = model.fitted.explain(rowLike);
+    const comps = peerCompsOf(p).map((c) => ({ ...c, name: peerNameBySlug.get(c.slug) ?? c.slug }));
     return {
       slug: p.slug, name: p.name, rank: 0, implied_value_usd: implied, farm_steps: plan.steps,
       category: catOf(p), chains: p.chains, tvl_usd: p.tvl_usd, change_7d: p.change_7d,
@@ -722,20 +1086,67 @@ export function buildRadar(snapshot: Snapshot): Radar {
       range_low_usd: Math.max(1, Math.round(p.tvl_usd * Math.exp(pred + model.range.lo))),
       range_high_usd: Math.round(p.tvl_usd * Math.exp(pred + model.range.hi)),
       odds: o, verdict: plan.verdict, net_per_hour: plan.netPerHour, min_capital: plan.minCapital,
-      gas_usd: plan.gasUsd, tiers: plan.tiers,
-      breakdown: { base, categoryOffset: model.fitted.catOffsets.get(catOf(p))?.offset ?? 0, predictedLogRatio: pred },
+      gas_usd: plan.gasUsd, tiers: plan.tiers, peers: comps,
+      breakdown: {
+        intercept: ex.intercept, terms: ex.termContribs,
+        categoryOffset: ex.catOffset, categorySlope: ex.catSlopeAdj,
+        predictedLogRatio: pred,
+      },
     };
   }).sort((a, b) => b.implied_value_usd - a.implied_value_usd || (a.slug < b.slug ? -1 : 1));
   rows.forEach((r, i) => { r.rank = i + 1; });
+
+  // sensitivity: shock each top-10 protocol's TVL by a fifth each way,
+  // refit nothing — the same fitted model prices the shocked size — and
+  // recount its rank against the unshocked board.
+  const sensitivity: SensitivityRow[] = rows.slice(0, 10).map((r) => {
+    const p = snapshot.protocols.find((q) => q.slug === r.slug)!;
+    const shocked = (factor: number): { implied_value_usd: number; rank: number } => {
+      const tvl2 = p.tvl_usd * factor;
+      const rl: RowLike & { cat: string } = { ...rowLikeOf(p), logTvl: Math.log(tvl2) };
+      const implied2 = Math.max(1, Math.round(tvl2 * Math.exp(clamp(model.fitted.predict(rl)))));
+      const rank2 = 1 + rows.filter((o) => o.slug !== r.slug && o.implied_value_usd > implied2).length;
+      return { implied_value_usd: implied2, rank: rank2 };
+    };
+    const down = shocked(0.8);
+    const up = shocked(1.2);
+    return {
+      slug: r.slug, name: r.name, rank: r.rank, implied_value_usd: r.implied_value_usd,
+      down: { tvFactor: 0.8, ...down }, up: { tvFactor: 1.2, ...up },
+    };
+  });
 
   const totalImplied = rows.reduce((s, r) => s + r.implied_value_usd, 0);
   const checksum = createHash('sha256')
     .update(rows.map((r) => `${r.slug}|${r.rank}|${r.implied_value_usd}`).join('\n'))
     .digest('hex');
 
-  const categories = [...model.fitted.catOffsets.entries()]
-    .map(([category, { offset, n }]) => ({ category, peers: n, offset, multiple: Math.exp(offset) }))
+  const catNames = new Set([...model.fitted.catOffsets.keys(), ...model.fitted.catSlopes.keys()]);
+  const categories = [...catNames]
+    .map((category) => {
+      const off = model.fitted.catOffsets.get(category);
+      const slo = model.fitted.catSlopes.get(category);
+      return {
+        category, peers: Math.max(off?.n ?? 0, slo?.n ?? 0),
+        offset: off?.offset ?? 0, slope: slo?.slope ?? 0,
+        multiple: Math.exp(off?.offset ?? 0),
+      };
+    })
     .sort((a, b) => b.multiple - a.multiple);
+
+  // coefficient names follow the model's column layout
+  const coefficients: { name: string; value: number }[] = [
+    { name: 'intercept (log ratio at the median peer TVL)', value: model.fitted.beta[0] },
+  ];
+  {
+    let k = 1;
+    for (const t of model.spec.terms) {
+      for (const cl of TERMS[t].colLabels) {
+        coefficients.push({ name: cl, value: model.fitted.beta[k] });
+        k++;
+      }
+    }
+  }
 
   return {
     asOf: snapshot.as_of,
@@ -757,12 +1168,12 @@ export function buildRadar(snapshot: Snapshot): Radar {
       checksum,
     },
     rows,
+    sensitivity,
     model: {
       description: specLabel(model.spec),
-      coefficients: [
-        { name: 'intercept (log ratio at the median peer TVL)', value: model.fitted.beta[0] },
-        ...model.spec.terms.map((t, i) => ({ name: TERMS[t].label, value: model.fitted.beta[i + 1] })),
-      ],
+      peers: peers.length,
+      trainUsed: model.fitted.trainUsed,
+      coefficients,
       selection: model.selection,
       reference: model.reference,
       baseline: model.baseline,
@@ -771,8 +1182,9 @@ export function buildRadar(snapshot: Snapshot): Radar {
       categories,
     },
     odds: {
-      weight: odds.weight, minCell: odds.minCell, brier: odds.brier,
+      weight: odds.weight, minCell: odds.minCell, brier: odds.brier, rawBrier: odds.rawBrier,
       baseRate: odds.baseRate, baseBrier: odds.baseBrier, grid: odds.grid, calibration: odds.calibration,
+      candidates: odds.candidates, method: odds.method, isoBlocks: odds.isoBlocks,
     },
     assumptions: ASSUMPTIONS,
   };

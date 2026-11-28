@@ -1,4 +1,4 @@
-// main.ts — the token launch radar program (radar-4).
+// main.ts — the token launch radar program (radar-5).
 //
 // Reads the sealed snapshot, builds the radar with lib/model.ts, checks
 // every invariant the board claims, and writes the hand-in into the
@@ -69,6 +69,21 @@ function check(radar: ReturnType<typeof buildRadar>, snapshot: Snapshot): void {
     if (!(r.range_low_usd <= r.implied_value_usd && r.implied_value_usd <= r.range_high_usd)) {
       fail(`range does not bracket the implied value at ${r.slug}`);
     }
+    if (r.peers.length !== 3) fail(`peer comps count at ${r.slug}`);
+    for (const c of r.peers) {
+      if (!snapSlugs.has(c.slug)) fail(`peer comp invented slug ${c.slug}`);
+      if (!(c.mcap_usd > 0) || !(c.multiple > 0)) fail(`peer comp figures at ${r.slug}`);
+      if (Math.abs(c.multiple - c.mcap_usd / c.tvl_usd) > 1e-9) fail(`peer comp multiple at ${r.slug}`);
+    }
+  }
+  if (radar.sensitivity.length !== Math.min(10, rows.length)) fail('sensitivity panel size');
+  for (const s of radar.sensitivity) {
+    const row = rows[s.rank - 1];
+    if (!row || row.slug !== s.slug) fail(`sensitivity rank mismatch at ${s.slug}`);
+    if (s.down.rank < 1 || s.down.rank > rows.length || s.up.rank < 1 || s.up.rank > rows.length) {
+      fail(`sensitivity rank out of range at ${s.slug}`);
+    }
+    if (!(s.down.implied_value_usd > 0) || !(s.up.implied_value_usd > 0)) fail(`sensitivity implied at ${s.slug}`);
   }
   const ig = radar.integrity;
   if (ig.ranked + ig.withToken + ig.setAside !== ig.total) fail('integrity lanes do not add up');
@@ -86,13 +101,14 @@ function main(): void {
 
   const payload = {
     radar: 'token-radar-01',
-    model: 'radar-4',
+    model: 'radar-5',
     as_of: radar.asOf,
     floor_usd: radar.floorUsd,
     integrity: radar.integrity,
     model_evidence: radar.model,
     odds_evidence: radar.odds,
     assumptions: radar.assumptions,
+    sensitivity: radar.sensitivity,
     rows: radar.rows,
   };
   writeFileSync(join(out, 'board.json'), JSON.stringify(payload, null, 1) + '\n');
@@ -102,9 +118,9 @@ function main(): void {
   const dossier = buildDossier(out, { text_max_bytes: 65536 });
   writeFileSync(join(out, 'dossier.json'), dossier);
   console.log(
-    `radar-4: ${radar.rows.length} rows, total implied $${radar.integrity.totalImplied.toLocaleString('en-US')}, ` +
+    `radar-5: ${radar.rows.length} rows, total implied $${radar.integrity.totalImplied.toLocaleString('en-US')}, ` +
     `model LOO ${radar.model.finalScore.loo.toFixed(4)} / WF ${radar.model.finalScore.wf.toFixed(4)}, ` +
-    `odds Brier ${radar.odds.brier.toFixed(4)} vs base ${radar.odds.baseBrier.toFixed(4)}, ` +
+    `odds Brier ${radar.odds.brier.toFixed(4)} (raw cell ${radar.odds.rawBrier.toFixed(4)}) vs base ${radar.odds.baseBrier.toFixed(4)}, ` +
     `range coverage ${(radar.model.range.coverage * 100).toFixed(1)}%, dossier ${dossier.length} bytes`,
   );
 }

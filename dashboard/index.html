@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — radar-4</title>
+<title>Token Launch Radar — radar-5</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="brand-mark">◉</div>
     <div>
       <h1>Token Launch Radar</h1>
-      <p class="sub">Which pre-token protocol is worth farming next — ranked by a fitted launch value, with the evidence on the page. Snapshot <span id="asof"></span> · model radar-4</p>
+      <p class="sub">Which pre-token protocol is worth farming next — ranked by a fitted launch value, with the evidence on the page. Snapshot <span id="asof"></span> · model radar-5</p>
     </div>
   </div>
   <nav class="tabs">
@@ -54,7 +54,7 @@
         </tr></thead>
         <tbody id="rows"></tbody>
       </table>
-      <p class="foot">Implied value = TVL × the fitted multiple. The range is the model's conformal 90% interval. Odds are the share of look-alike protocols that already record a token — a record, not a forecast. Click any row for its detail and farm plan.</p>
+      <p class="foot">Implied value = TVL × the fitted multiple. The range is the model's conformal 90% interval. Odds are the share of look-alike protocols that already record a token — a record, not a forecast — recalibrated isotonically (Evidence tab). Click any row for its detail, its nearest live peers, and its farm plan.</p>
     </section>
     <aside class="rail">
       <section class="panel">
@@ -67,9 +67,9 @@
         <div id="model-scores"></div>
       </section>
       <section class="panel">
-        <h2>Category layer</h2>
-        <p class="small">Each category's fitted offset to the size term, shrunk toward zero by its peer count. A multiple above 1 means the category's tokens priced richer than size alone predicts.</p>
-        <table class="mini"><thead><tr><th>Category</th><th class="num">Peers</th><th class="num">×</th></tr></thead><tbody id="catlayer"></tbody></table>
+        <h2>Category layers</h2>
+        <p class="small">Each category's fitted offset (×) and size-slope adjustment, both shrunk toward the global fit by peer count. An offset above 1 means the category's tokens priced richer than size alone predicts; a negative slope means its multiples fall faster as TVL grows.</p>
+        <table class="mini"><thead><tr><th>Category</th><th class="num">Peers</th><th class="num">Offset ×</th><th class="num">Slope</th></tr></thead><tbody id="catlayer"></tbody></table>
       </section>
     </aside>
   </div>
@@ -79,7 +79,7 @@
   <div class="ev-grid">
     <section class="panel ev-wide">
       <h2>Term selection — every candidate, both held-out tests</h2>
-      <p class="small">Errors are mean absolute error in log space on the 128 protocols whose token already trades (the peers). A candidate enters the model only if it improves leave-one-out by at least 0.004 and does not lose walk-forward (fit on earlier-listed peers, scored on later ones). The table is the whole search — kept and dropped alike.</p>
+      <p class="small">Errors are mean absolute error in log space on the <span id="sel-peers"></span> protocols whose token already trades (the peers). One adoption rule governs every stage: a candidate replaces the current model only if it beats it on BOTH tests by more than 0.0005, or beats leave-one-out by at least 0.004 while walk-forward (fit on earlier-listed peers, scored on later ones) slips by no more than 0.002. When several candidates in a stage clear the rule, the best leave-one-out wins. The table is the whole search — kept and dropped alike.</p>
       <table class="mini ev-table"><thead><tr><th>Stage</th><th>Candidate</th><th class="num">Leave-one-out</th><th class="num">Walk-forward</th><th>Verdict</th></tr></thead><tbody id="selection"></tbody></table>
     </section>
     <section class="panel">
@@ -88,11 +88,22 @@
       <p class="small" id="model-note"></p>
     </section>
     <section class="panel">
-      <h2>Token odds — validation</h2>
+      <h2>Sensitivity — the top 10 under a TVL shock</h2>
+      <p class="small">Each top-10 protocol's TVL is moved a fifth down and a fifth up, the same fitted model reprices it, and its rank is recounted against the unshocked board. Nothing is refitted: this is the model's own arithmetic, stressed.</p>
+      <table class="mini"><thead><tr><th>Protocol</th><th class="num">Rank</th><th class="num">Implied</th><th class="num">TVL −20% → implied</th><th class="num">Rank</th><th class="num">TVL +20% → implied</th><th class="num">Rank</th></tr></thead><tbody id="sensitivity"></tbody></table>
+    </section>
+    <section class="panel">
+      <h2>Token odds — validation &amp; recalibration</h2>
       <div id="odds-summary"></div>
-      <h3>Calibration, by predicted decile</h3>
+      <h3>Recalibration candidates (honest Brier)</h3>
+      <p class="small">Each candidate is scored by a second level of leave-one-out: the recalibrator for a held-out protocol is fitted on the other protocols' leave-one-out predictions only. The cell model's own Brier needs no second level — its predictions are already leave-one-out.</p>
+      <table class="mini"><thead><tr><th>Candidate</th><th class="num">Brier</th><th></th></tr></thead><tbody id="odds-candidates"></tbody></table>
+      <h3>The adopted isotonic map</h3>
+      <p class="small">Fitted on all leave-one-out cell predictions (the standard stacking arrangement), then applied to the board's odds. Within each step, the recalibrated value is the step's own recorded token rate — the map cannot claim a rate its record does not show.</p>
+      <table class="mini"><thead><tr><th class="num">Cell odds from</th><th class="num">to</th><th class="num">Recalibrated</th><th class="num">n</th><th class="num">Recorded rate</th></tr></thead><tbody id="iso-blocks"></tbody></table>
+      <h3>Calibration of the raw cell model, by predicted decile</h3>
       <table class="mini"><thead><tr><th class="num">Predicted</th><th class="num">Actually record a token</th><th class="num">n</th></tr></thead><tbody id="calibration"></tbody></table>
-      <h3>Settings tried (leave-one-out Brier)</h3>
+      <h3>Cell settings tried (leave-one-out Brier)</h3>
       <table class="mini"><thead><tr><th class="num">Smoothing</th><th class="num">Min cell</th><th class="num">Brier</th></tr></thead><tbody id="oddsgrid"></tbody></table>
     </section>
     <section class="panel">
