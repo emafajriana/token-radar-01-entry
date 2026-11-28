@@ -16,6 +16,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-board.ts';
+import { buildEvidence } from './lib/evidence.ts';
 import { buildRadar, type Snapshot } from './lib/model.ts';
 
 function argValue(flag: string): string | null {
@@ -142,6 +143,10 @@ function main(): void {
   writeFileSync(join(out, 'board.json'), JSON.stringify(payload, null, 1) + '\n');
   writeFileSync(join(out, 'data.js'), 'window.RADAR = ' + JSON.stringify(payload) + ';\n');
   cpSync(join(bot, 'dashboard'), join(out, 'dashboard'), { recursive: true });
+  writeFileSync(
+    join(out, 'dashboard', 'evidence.js'),
+    'window.EVIDENCE = ' + JSON.stringify(buildEvidence(payload)) + ';\n',
+  );
   cpSync(join(bot, 'screenshots'), join(out, 'screenshots'), { recursive: true });
   const dossier = buildDossier(out, { text_max_bytes: 65536 });
   writeFileSync(join(out, 'dossier.json'), dossier);

@@ -40,8 +40,9 @@ The program checks its own invariants before writing (row count, rank sequence, 
 
 - `main.ts` — entry point: input/output resolution, self-checks, hand-in assembly.
 - `lib/model.ts` — eligibility, the fitted value model and its selection protocol, the ensemble stage, residual diagnostics, the odds model with recalibration, conformal ranges, peer comps, the sensitivity panel, farm plans, board assembly.
-- `dashboard/` — the board with its integrity strip, filters, sort, detail dialog, and the Evidence tab.
-- `screenshots/` — the board, a protocol detail, and the evidence wall.
+- `dashboard/` — the board with its integrity strip, filters, sort, detail view, the Evidence tab, and the Farm plans tab.
+- `lib/evidence.ts` — the printed evidence pack: the board's numbers re-derived as long-form text (method, selection, categories, diagnostics, odds, top rows, farm plans) and embedded in the dashboard so the dossier text carries the full analysis.
+- `screenshots/` — the board, a protocol detail, the evidence wall, and the farm plans.
 - `vendor/makefun-board.ts` — the kit's dossier builder, unmodified.
 
 MIT — see `LICENSE`.

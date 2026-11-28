@@ -1,155 +1,76 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — radar-6</title>
+<title>Token Launch Radar — fitted-value board of protocols with no token yet</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
-  <div class="top-in">
-    <div>
-      <h1>Token Launch Radar</h1>
-      <p class="sub">Which pre-token protocol is worth farming next — ranked by a fitted launch value, with the evidence on the page. Snapshot <span id="asof"></span> · model radar-6</p>
-    </div>
-    <nav class="tabs" aria-label="Views">
-      <button id="tab-board" class="tab active" type="button">Board</button>
-      <button id="tab-evidence" class="tab" type="button">Evidence</button>
-    </nav>
+  <div class="brand">
+    <h1>Token Launch Radar</h1>
+    <p id="tagline">Which pre-token protocol is worth farming next — ranked by a fitted launch value, with the whole model search published on the page.</p>
   </div>
+  <div id="chips" class="chips" aria-label="Model scores"></div>
 </header>
-
-<section id="strip" class="strip" aria-label="Integrity strip"></section>
-
-<main id="view-board">
-  <div class="board-grid">
-    <div class="board-main">
-      <div class="controls">
-        <input id="q" type="search" placeholder="Search name or slug…">
-        <select id="f-cat"><option value="">All categories</option></select>
-        <select id="f-chain"><option value="">All chains</option></select>
-        <select id="f-growth">
-          <option value="">Any 7d growth</option>
-          <option value="up">Growing</option>
-          <option value="down">Shrinking</option>
-          <option value="hot">Up 20%+</option>
+<div id="strip" class="strip" aria-label="Integrity strip"></div>
+<nav class="tabs" aria-label="Views">
+  <a href="#/board" data-view="board">Board</a>
+  <a href="#/detail" data-view="detail">Protocol detail</a>
+  <a href="#/evidence" data-view="evidence">Evidence &amp; method</a>
+  <a href="#/farms" data-view="farms">Farm plans</a>
+</nav>
+<main>
+  <section id="view-board" class="view boardgrid">
+    <div class="boardmain">
+    <div class="controls">
+      <label>Filter <input id="q" type="search" placeholder="name, category or chain…"></label>
+      <label>Verdict
+        <select id="verdict">
+          <option value="">All verdicts</option>
         </select>
-        <label class="check"><input id="f-watch" type="checkbox"> Watchlist only</label>
-        <select id="f-sort">
-          <option value="rank">Sort: rank</option>
-          <option value="implied">Sort: implied value</option>
-          <option value="tvl">Sort: TVL</option>
-          <option value="odds">Sort: launch odds</option>
-          <option value="net">Sort: net $/hour</option>
-          <option value="growth">Sort: 7d growth</option>
-        </select>
-        <span id="count" class="count"></span>
-      </div>
-      <table class="board">
-        <thead><tr>
-          <th class="num">#</th><th>Protocol</th><th>Category</th><th>Chains</th>
-          <th class="num">TVL</th><th class="num">7d</th><th class="num">Multiple</th>
-          <th class="num">Implied value</th><th class="num">Range</th><th class="num">Odds</th>
-          <th>Verdict</th><th class="num">Net $/h</th>
-        </tr></thead>
-        <tbody id="rows"></tbody>
+      </label>
+      <label class="chk"><input id="wl" type="checkbox"> Watchlist only</label>
+      <span id="shown" class="muted"></span>
+    </div>
+    <h2>The board — click a column to sort, a row for its detail</h2>
+    <div class="tablewrap">
+      <table id="boardtable" class="dense">
+        <thead>
+          <tr>
+            <th data-key="rank">#</th>
+            <th data-key="name">Protocol</th>
+            <th data-key="category">Category</th>
+            <th data-key="tvl_usd" class="num">TVL</th>
+            <th data-key="change_7d" class="num">7d %</th>
+            <th data-key="implied_value_usd" class="num">Implied value</th>
+            <th data-key="multiple" class="num">x TVL</th>
+            <th class="num">Printed range</th>
+            <th data-key="odds" class="num">Launch odds</th>
+            <th data-key="verdict">Farm verdict</th>
+            <th data-key="net_per_hour" class="num">Net $/hr</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
       </table>
     </div>
-    <aside class="rail">
-      <section class="panel">
-        <h2>Top 10 by implied value</h2>
-        <div id="top10"></div>
-      </section>
-      <section class="panel">
-        <h2>The value model</h2>
-        <p id="model-line" class="small"></p>
-        <div id="model-scores"></div>
-        <p id="ensemble-line" class="small"></p>
-      </section>
-      <section class="panel">
-        <h2>Category fit — layers and honest error</h2>
-        <table class="mini"><thead><tr><th>Category</th><th class="num">Peers</th><th class="num">Offset ×</th><th class="num">Slope</th><th class="num">MAE</th><th class="num">Bias</th></tr></thead><tbody id="catlayer"></tbody></table>
-        <p class="small">MAE and bias are the shipped model's leave-one-out errors inside each category (log space). A bias near zero means the layer is not systematically over- or under-pricing that segment.</p>
-      </section>
-    </aside>
-  </div>
-</main>
-
-<main id="view-evidence" hidden>
-  <div class="ev-grid">
-    <div class="ev-main">
-      <section class="panel">
-        <h2>The model search — every candidate, kept and dropped</h2>
-        <p class="small">Errors are mean absolute error in log space on the <span id="sel-peers"></span> protocols whose token already trades (the peers). One adoption rule governs every stage: a candidate replaces the current model only if it beats it on BOTH tests by more than 0.0005, or beats leave-one-out by at least 0.004 while walk-forward slips by no more than 0.002. When several candidates in a stage clear the rule, the best leave-one-out wins. Round 6 widened the search — an offset-by-slope grid cross, a second per-category layer, a two-stage fit, and ensembles of the strongest candidates — and the wider table is published whole: radar-5's adopted model survived all of it, so radar-6 ships that model and shows the challengers it beat.</p>
-        <table class="mini ev-table"><thead><tr><th>Stage</th><th>Candidate</th><th class="num">Leave-one-out</th><th class="num">Walk-forward</th><th>Verdict</th></tr></thead><tbody id="selection"></tbody></table>
-      </section>
-      <section class="panel">
-        <h2>Fitted coefficients</h2>
-        <div id="coefs"></div>
-        <p class="small" id="model-note"></p>
-        <div id="ensemble-detail"></div>
-      </section>
-      <section class="panel">
-        <h2>Sensitivity — the top 10 under a ±20% TVL shock</h2>
-        <p class="small">Each top-10 protocol repriced by the same fitted model at four fifths and six fifths of its recorded TVL, ranks recounted against the unshocked board. Nothing is refitted; the panel shows how much of the ranking is size and how much is the model's shape.</p>
-        <table class="mini"><thead><tr><th>Protocol</th><th class="num">Rank</th><th class="num">Implied</th><th class="num">TVL −20% → implied</th><th class="num">Rank</th><th class="num">TVL +20% → implied</th><th class="num">Rank</th></tr></thead><tbody id="sensitivity"></tbody></table>
-      </section>
     </div>
-    <aside class="rail">
-      <section class="panel">
-        <h2>Residual diagnostics</h2>
-        <p class="small">Where the shipped model's honest leave-one-out errors sit. Overall MAE <b id="diag-mae"></b>, bias <b id="diag-bias"></b> (log space; a negative bias means the model prices slightly high on average).</p>
-        <h3>By peer size</h3>
-        <table class="mini"><thead><tr><th>Peers</th><th class="num">n</th><th class="num">MAE</th><th class="num">Bias</th></tr></thead><tbody id="diag-size"></tbody></table>
-        <h3>Residual deciles</h3>
-        <table class="mini"><thead><tr><th class="num">Decile</th><th class="num">From</th><th class="num">To</th><th class="num">Mean</th></tr></thead><tbody id="diag-deciles"></tbody></table>
-        <h3>Worst-fit categories</h3>
-        <table class="mini"><thead><tr><th>Category</th><th class="num">n</th><th class="num">MAE</th><th class="num">Bias</th></tr></thead><tbody id="diag-worst"></tbody></table>
-      </section>
-      <section class="panel">
-        <h2>Range honesty</h2>
-        <div id="ranges"></div>
-      </section>
-      <section class="panel">
-        <h2>Launch odds</h2>
-        <div id="odds-summary"></div>
-      </section>
-    </aside>
-  </div>
-
-  <section class="panel">
-    <h2>Odds candidates — every pipeline, scored out-of-fold</h2>
-    <table class="mini"><thead><tr><th>Candidate</th><th class="num">Brier</th><th></th></tr></thead><tbody id="odds-candidates"></tbody></table>
-    <h3>The shipped recalibration map (isotonic, fitted on out-of-fold predictions)</h3>
-    <table class="mini"><thead><tr><th class="num">Cell odds from</th><th class="num">to</th><th class="num">Recalibrated</th><th class="num">n</th><th class="num">Recorded rate</th></tr></thead><tbody id="iso-blocks"></tbody></table>
-    <h3>Calibration of the raw cell model, by predicted decile</h3>
-    <table class="mini"><thead><tr><th class="num">Predicted</th><th class="num">Actually record a token</th><th class="num">n</th></tr></thead><tbody id="calibration"></tbody></table>
-    <h3>The smoothing grid behind the cell model</h3>
-    <table class="mini"><thead><tr><th class="num">Smoothing</th><th class="num">Min cell</th><th class="num">Brier</th></tr></thead><tbody id="oddsgrid"></tbody></table>
+    <aside id="boardpanels" class="boardrail"></aside>
   </section>
-
-  <section class="panel">
-    <h2>Farm economics — the stated assumptions</h2>
-    <div id="assumptions"></div>
+  <section id="view-detail" class="view" hidden>
+    <div id="detail"></div>
   </section>
-
-  <section class="panel">
-    <h2>Integrity — every protocol in the snapshot, accounted for</h2>
-    <div id="integrity"></div>
+  <section id="view-evidence" class="view" hidden>
+    <div id="evidence"></div>
+  </section>
+  <section id="view-farms" class="view" hidden>
+    <div id="farms"></div>
   </section>
 </main>
-
-<div id="dialog" class="dialog" hidden>
-  <div class="dialog-card">
-    <button id="dialog-close" class="close" type="button">×</button>
-    <div id="dialog-body"></div>
-  </div>
-</div>
-
-<footer class="foot">Built from the sealed snapshot only — no live prices, no hand-picked names. The model is fitted on the protocols whose tokens already trade and applied to the ones whose tokens have not launched.</footer>
-
+<footer id="foot" class="foot"></footer>
 <script src="../data.js"></script>
+<script src="evidence.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
