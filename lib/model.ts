@@ -158,66 +158,109 @@ const EXTRA_TERMS = ['hinge', 'quad', 'growth', 'age', 'chains', 'growthXsize', 
 
 // ------------------------------------------------------- linear algebra
 
+// Gauss-Jordan elimination with partial pivoting on the augmented
+// matrix [A | b]. Each pivot row is scaled to a leading 1 and then
+// cleared out of every other row, so when the sweep finishes the
+// augmented column is the solution vector itself.
 function solve(A: number[][], b: number[]): number[] {
-  const k = b.length;
-  const M = A.map((row, i) => [...row, b[i]]);
-  for (let col = 0, row = 0; col < k && row < k; col++, row++) {
-    let piv = row;
-    for (let r = row + 1; r < k; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
-    [M[row], M[piv]] = [M[piv], M[row]];
-    const d = M[row][col] || 1e-12;
-    for (let c = col; c <= k; c++) M[row][c] /= d;
-    for (let r = 0; r < k; r++) {
-      if (r === row) continue;
-      const f = M[r][col];
-      if (f !== 0) for (let c = col; c <= k; c++) M[r][c] -= f * M[row][c];
+  const n = b.length;
+  const aug: number[][] = [];
+  for (let i = 0; i < n; i++) aug.push([...A[i], b[i]]);
+  const swapRows = (u: number, v: number): void => {
+    const hold = aug[u];
+    aug[u] = aug[v];
+    aug[v] = hold;
+  };
+  for (let p = 0; p < n; p++) {
+    // partial pivot: the row below-or-at p with the largest entry in
+    // column p (the earliest such row wins a tie)
+    let pivotRow = p;
+    let pivotSize = Math.abs(aug[p][p]);
+    for (let r = p + 1; r < n; r++) {
+      const size = Math.abs(aug[r][p]);
+      if (size > pivotSize) { pivotSize = size; pivotRow = r; }
+    }
+    if (pivotRow !== p) swapRows(p, pivotRow);
+    const lead = aug[p][p] || 1e-12;
+    for (let c = p; c <= n; c++) aug[p][c] = aug[p][c] / lead;
+    for (let r = 0; r < n; r++) {
+      if (r === p) continue;
+      const factor = aug[r][p];
+      if (factor === 0) continue;
+      for (let c = p; c <= n; c++) aug[r][c] = aug[r][c] - factor * aug[p][c];
     }
   }
-  return M.map((row) => row[k]);
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) out.push(aug[i][n]);
+  return out;
 }
 
+// Weighted least squares through the normal equations: accumulate the
+// Gram matrix X'WX and the moment vector X'Wy one observation at a
+// time, add the ridge penalty to every diagonal entry except the
+// intercept's, and hand the finished system to the solver.
 function fitWeighted(X: number[][], y: number[], w: number[], ridge = 1e-8): number[] {
-  const k = X[0].length;
-  const A = Array.from({ length: k }, () => new Array(k).fill(0));
-  const b = new Array(k).fill(0);
-  for (let i = 0; i < X.length; i++) {
-    for (let a = 0; a < k; a++) {
-      b[a] += w[i] * X[i][a] * y[i];
-      for (let c = 0; c < k; c++) A[a][c] += w[i] * X[i][a] * X[i][c];
+  const width = X[0].length;
+  const gram: number[][] = [];
+  for (let a = 0; a < width; a++) gram.push(new Array(width).fill(0));
+  const moment = new Array(width).fill(0);
+  X.forEach((xi, i) => {
+    const wi = w[i];
+    const yi = y[i];
+    for (let a = 0; a < width; a++) {
+      const wxa = wi * xi[a];
+      moment[a] += wxa * yi;
+      const grow = gram[a];
+      for (let c = 0; c < width; c++) grow[c] += wxa * xi[c];
     }
-  }
-  for (let a = 1; a < k; a++) A[a][a] += ridge;
-  return solve(A, b);
+  });
+  for (let a = 1; a < width; a++) gram[a][a] += ridge;
+  return solve(gram, moment);
 }
 
-const fitOLS = (X: number[][], y: number[]): number[] => fitWeighted(X, y, X.map(() => 1));
-const dot = (x: number[], beta: number[]): number => x.reduce((s, v, j) => s + v * beta[j], 0);
+const fitOLS = (X: number[][], y: number[]): number[] => {
+  const ones: number[] = [];
+  for (let i = 0; i < X.length; i++) ones.push(1);
+  return fitWeighted(X, y, ones);
+};
+
+// Inner product, accumulated left to right in index order.
+const dot = (x: number[], beta: number[]): number => {
+  let acc = 0;
+  for (let j = 0; j < x.length; j++) acc += x[j] * beta[j];
+  return acc;
+};
 
 // Least-absolute-deviation fit by iteratively reweighted least squares:
 // the tests score mean absolute error, so a fit that minimises squared
 // error is answering a different question than the tests ask.
 function fitL1(X: number[][], y: number[]): number[] {
-  let beta = fitOLS(X, y);
-  for (let it = 0; it < 40; it++) {
-    const w = X.map((xi, i) => 1 / Math.max(Math.abs(y[i] - dot(xi, beta)), 0.05));
-    beta = fitWeighted(X, y, w);
+  let coef = fitOLS(X, y);
+  for (let round = 0; round < 40; round++) {
+    const resid = y.map((yi, i) => yi - dot(X[i], coef));
+    const weights = resid.map((r) => 1 / Math.max(Math.abs(r), 0.05));
+    coef = fitWeighted(X, y, weights);
   }
-  return beta;
+  return coef;
 }
 
 // Huber fit: least squares with iteratively reweighted rows, so a handful
 // of extreme peers cannot drag the line the way they drag least squares,
 // without discarding them the way a hard trim would.
 function fitHuber(X: number[][], y: number[]): number[] {
-  let beta = fitOLS(X, y);
-  for (let it = 0; it < 30; it++) {
-    const res = X.map((xi, i) => y[i] - dot(xi, beta));
-    const mad = median(res.map((r) => Math.abs(r - median(res)))) || 1e-6;
-    const k = 1.345 * 1.4826 * mad;
-    const w = res.map((r) => (Math.abs(r) <= k ? 1 : k / Math.abs(r)));
-    beta = fitWeighted(X, y, w);
+  let coef = fitOLS(X, y);
+  for (let round = 0; round < 30; round++) {
+    const resid = X.map((xi, i) => y[i] - dot(xi, coef));
+    const centre = median(resid);
+    const spread = median(resid.map((r) => Math.abs(r - centre))) || 1e-6;
+    const cap = 1.345 * 1.4826 * spread;
+    const weights = resid.map((r) => {
+      const a = Math.abs(r);
+      return a <= cap ? 1 : cap / a;
+    });
+    coef = fitWeighted(X, y, weights);
   }
-  return beta;
+  return coef;
 }
 
 // ------------------------------------------------------------ model specs
@@ -340,22 +383,29 @@ const WF_MIN_TRAIN = 20;
 
 function evaluate(spec: ModelSpec, peers: Peer[], ratioMin: number, ratioMax: number): { loo: number; wf: number } {
   const clamp = (v: number): number => Math.min(ratioMax, Math.max(ratioMin, v));
-  let sum = 0;
-  for (let i = 0; i < peers.length; i++) {
-    const trainIdx = peers.map((_, j) => j).filter((j) => j !== i);
-    sum += Math.abs(clamp(fitModel(spec, peers, trainIdx).predict(peers[i])) - peers[i].yRatio);
-  }
-  const loo = sum / peers.length;
+  const absErr = (pred: number, peer: Peer): number => Math.abs(clamp(pred) - peer.yRatio);
+  // Leave-one-out: refit without each peer in turn and score the
+  // held-out peer's recorded multiple against the clamped prediction.
+  let looTotal = 0;
+  peers.forEach((peer, i) => {
+    const rest: number[] = [];
+    peers.forEach((_, j) => { if (j !== i) rest.push(j); });
+    looTotal += absErr(fitModel(spec, peers, rest).predict(peer), peer);
+  });
+  const loo = looTotal / peers.length;
+  // Walk-forward: in listing order, each dated peer is scored by a
+  // model fitted only on the peers listed before it.
   const dated = peers.map((p, i) => i).filter((i) => peers[i].listed != null)
     .sort((a, b) => (peers[a].listed! < peers[b].listed! ? -1 : 1));
-  let wSum = 0;
-  let wCount = 0;
+  let wfTotal = 0;
+  let wfCount = 0;
   for (let t = WF_MIN_TRAIN; t < dated.length; t++) {
+    const target = peers[dated[t]];
     const fitted = fitModel(spec, peers, dated.slice(0, t));
-    wSum += Math.abs(clamp(fitted.predict(peers[dated[t]])) - peers[dated[t]].yRatio);
-    wCount++;
+    wfTotal += absErr(fitted.predict(target), target);
+    wfCount++;
   }
-  return { loo, wf: wCount ? wSum / wCount : NaN };
+  return { loo, wf: wfCount ? wfTotal / wfCount : NaN };
 }
 
 // ------------------------------------------------------------- selection
@@ -527,23 +577,34 @@ function selectValueModel(peers: Peer[], ratioMin: number, ratioMax: number): Va
   });
   // Conformal central interval: the finite-sample correction widens the
   // residual quantiles so the printed range covers what it claims.
-  const sorted = looResiduals.map((r) => r.resid).sort((a, b) => a - b);
-  const n = sorted.length;
-  const conformalIdx = (q: number): number => Math.min(n - 1, Math.max(0, Math.ceil((n + 1) * q) - 1));
-  const lo = sorted[conformalIdx(0.05)];
-  const hi = sorted[conformalIdx(0.95)];
-  const plainLo = sorted[Math.floor(0.05 * n)];
-  const plainHi = sorted[Math.min(n - 1, Math.floor(0.95 * n))];
-  const cover = (a: number, b: number): number =>
-    looResiduals.filter((r) => r.resid >= a && r.resid <= b).length / n;
+  const ordered = looResiduals.map((r) => r.resid).sort((a, b) => a - b);
+  const nResid = ordered.length;
+  const conformalIdx = (q: number): number =>
+    Math.min(nResid - 1, Math.max(0, Math.ceil((nResid + 1) * q) - 1));
+  const lo = ordered[conformalIdx(0.05)];
+  const hi = ordered[conformalIdx(0.95)];
+  const plainLo = ordered[Math.floor(0.05 * nResid)];
+  const plainHi = ordered[Math.min(nResid - 1, Math.floor(0.95 * nResid))];
+  // Coverage is a straight count of residuals inside the interval.
+  const cover = (a: number, b: number): number => {
+    let inside = 0;
+    for (const r of looResiduals) if (r.resid >= a && r.resid <= b) inside++;
+    return inside / nResid;
+  };
   const medTvl = median(peers.map((p) => p.tvl));
+  // The same count restricted to one side of the peers' median TVL;
+  // residuals are indexed by the peer's own position, so one pass
+  // over the peers with their indices settles both halves.
   const coverSplit = (small: boolean): number => {
-    const sub = peers.filter((p) => (p.tvl < medTvl) === small);
-    const hits = sub.filter((p) => {
-      const r = looResiduals[peers.indexOf(p)].resid;
-      return r >= lo && r <= hi;
-    }).length;
-    return sub.length ? hits / sub.length : NaN;
+    let members = 0;
+    let inside = 0;
+    peers.forEach((p, i) => {
+      if ((p.tvl < medTvl) !== small) return;
+      members++;
+      const r = looResiduals[i].resid;
+      if (r >= lo && r <= hi) inside++;
+    });
+    return members ? inside / members : NaN;
   };
   return {
     spec: current,
@@ -599,56 +660,88 @@ export interface OddsModel {
 // Isotonic regression by pool-adjacent-violators: the least-squares
 // monotone recalibration of a set of predictions against their outcomes.
 function fitIsotonic(xs: number[], ys: number[]): { x0: number; x1: number; value: number; n: number; sum: number }[] {
-  const pairs = xs.map((x, i) => ({ x, y: ys[i] })).sort((a, b) => a.x - b.x);
-  const blocks: { x0: number; x1: number; value: number; n: number; sum: number }[] = [];
-  for (const pt of pairs) {
-    blocks.push({ x0: pt.x, x1: pt.x, value: pt.y, n: 1, sum: pt.y });
-    while (blocks.length > 1 && blocks[blocks.length - 2].value > blocks[blocks.length - 1].value) {
-      const top = blocks.pop()!;
-      const prev = blocks[blocks.length - 1];
-      prev.sum += top.sum;
-      prev.n += top.n;
-      prev.x1 = top.x1;
-      prev.value = prev.sum / prev.n;
+  const order = xs.map((x, i) => ({ x, y: ys[i] })).sort((a, b) => a.x - b.x);
+  // Blocks under construction carry only their span, outcome sum and
+  // count; a block's fitted level is sum / count, computed on demand.
+  // Each point enters as its own block, then merges downward while the
+  // block beneath it sits at a higher level than it does.
+  const spans: { x0: number; x1: number; n: number; sum: number }[] = [];
+  const level = (b: { n: number; sum: number }): number => b.sum / b.n;
+  for (const pt of order) {
+    spans.push({ x0: pt.x, x1: pt.x, n: 1, sum: pt.y });
+    while (spans.length > 1 && level(spans[spans.length - 2]) > level(spans[spans.length - 1])) {
+      const top = spans.pop()!;
+      const under = spans[spans.length - 1];
+      under.sum += top.sum;
+      under.n += top.n;
+      under.x1 = top.x1;
     }
   }
-  return blocks;
+  return spans.map((b) => ({ x0: b.x0, x1: b.x1, value: b.sum / b.n, n: b.n, sum: b.sum }));
 }
 type IsoBlocks = ReturnType<typeof fitIsotonic>;
+// The fitted map is a step function: the value at x is the level of
+// the last block whose span starts at or before x — found by walking
+// the blocks from the top down. Below the first block's start, the
+// original scan leaves its initial value, the final block's level.
 const applyIsotonic = (blocks: IsoBlocks, x: number): number => {
-  let v = blocks.length ? blocks[blocks.length - 1].value : 0;
-  for (const b of blocks) { if (x >= b.x0) v = b.value; }
-  return v;
+  if (!blocks.length) return 0;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    if (x >= blocks[i].x0) return blocks[i].value;
+  }
+  return blocks[blocks.length - 1].value;
 };
 
 function buildOdds(rows: OddsRow[]): OddsModel {
   const baseRate = rows.reduce((s, r) => s + r.has, 0) / rows.length;
   const rate = (set: OddsRow[]): number => (set.length ? set.reduce((s, r) => s + r.has, 0) / set.length : baseRate);
   const bound = (p: number): number => Math.min(0.99, Math.max(0.01, p));
+  const sumHas = (set: OddsRow[]): number => set.reduce((s, r) => s + r.has, 0);
   const predictFrom = (train: OddsRow[], t: OddsRow, weight: number, minCell: number): number => {
-    const cell = train.filter((r) => r.cat === t.cat && r.ageBand === t.ageBand && r.tvlBand === t.tvlBand);
-    const ca = train.filter((r) => r.cat === t.cat && r.ageBand === t.ageBand);
-    const c = train.filter((r) => r.cat === t.cat);
+    // One pass over the training rows collects the three nested
+    // groups the shrinkage cascade can speak from: the exact cell,
+    // its category x age band, and the whole category.
+    const cell: OddsRow[] = [];
+    const catAge: OddsRow[] = [];
+    const catOnly: OddsRow[] = [];
+    for (const r of train) {
+      if (r.cat !== t.cat) continue;
+      catOnly.push(r);
+      if (r.ageBand !== t.ageBand) continue;
+      catAge.push(r);
+      if (r.tvlBand === t.tvlBand) cell.push(r);
+    }
+    // The finest group with enough members speaks, shrunk toward the
+    // next coarser group's rate; below that, the category rate shrunk
+    // toward the snapshot-wide base rate.
     let p: number;
-    if (cell.length >= minCell) p = (cell.reduce((s, r) => s + r.has, 0) + weight * rate(ca)) / (cell.length + weight);
-    else if (ca.length) p = (ca.reduce((s, r) => s + r.has, 0) + weight * rate(c)) / (ca.length + weight);
-    else p = (c.reduce((s, r) => s + r.has, 0) + weight * baseRate) / (c.length + weight);
+    if (cell.length >= minCell) p = (sumHas(cell) + weight * rate(catAge)) / (cell.length + weight);
+    else if (catAge.length) p = (sumHas(catAge) + weight * rate(catOnly)) / (catAge.length + weight);
+    else p = (sumHas(catOnly) + weight * baseRate) / (catOnly.length + weight);
     // A finite record never proves a probability of exactly 0 or 1: when
     // every look-alike in the fallback group sits on one side, the raw
     // smoothing formula returns the boundary itself. Bound it.
     return bound(p);
   };
+  // Leave-one-out Brier for one pair of smoothing knobs: every row is
+  // predicted from all the others and the squared errors averaged.
+  const looBrier = (weight: number, minCell: number): number => {
+    let total = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const rest: OddsRow[] = [];
+      for (let j = 0; j < rows.length; j++) if (j !== i) rest.push(rows[j]);
+      const err = predictFrom(rest, rows[i], weight, minCell) - rows[i].has;
+      total += err ** 2;
+    }
+    return total / rows.length;
+  };
   const grid: OddsModel['grid'] = [];
   let best: { weight: number; minCell: number; brier: number } | null = null;
   for (const weight of [5, 10, 20]) {
     for (const minCell of [8, 12, 20]) {
-      let s = 0;
-      rows.forEach((t, i) => {
-        const train = rows.filter((_, j) => j !== i);
-        s += (predictFrom(train, t, weight, minCell) - t.has) ** 2;
-      });
-      const brier = s / rows.length;
+      const brier = looBrier(weight, minCell);
       grid.push({ weight, minCell, brier });
+      // strict improvement only: a tie keeps the earlier, gentler pair
       if (best == null || brier < best.brier) best = { weight, minCell, brier };
     }
   }
@@ -657,15 +750,15 @@ function buildOdds(rows: OddsRow[]): OddsModel {
   const brierOf = (preds: number[]): number => preds.reduce((s, p, i) => s + (p - rows[i].has) ** 2, 0) / rows.length;
 
   // Calibration of the raw cell model, by predicted decile (as measured).
-  const sortedPreds = cellLoo.map((p, i) => ({ p, has: rows[i].has })).sort((a, b) => a.p - b.p);
+  const deciles = cellLoo.map((p, i) => ({ p, has: rows[i].has })).sort((a, b) => a.p - b.p);
   const calibration: OddsModel['calibration'] = [];
   for (let d = 0; d < 10; d++) {
-    const g = sortedPreds.slice(Math.floor((d * rows.length) / 10), Math.floor(((d + 1) * rows.length) / 10));
-    calibration.push({
-      meanPred: g.reduce((s, x) => s + x.p, 0) / g.length,
-      actual: g.reduce((s, x) => s + x.has, 0) / g.length,
-      n: g.length,
-    });
+    const from = Math.floor((d * rows.length) / 10);
+    const to = Math.floor(((d + 1) * rows.length) / 10);
+    let pSum = 0;
+    let hSum = 0;
+    for (let i = from; i < to; i++) { pSum += deciles[i].p; hSum += deciles[i].has; }
+    calibration.push({ meanPred: pSum / (to - from), actual: hSum / (to - from), n: to - from });
   }
 
   // --- recalibration candidates, each scored honestly -------------------
@@ -902,23 +995,33 @@ export interface FarmPlan {
 
 function farmPlan(p: Protocol, implied: number, odds: number): FarmPlan {
   const family = FAMILY_OF[catOf(p)] ?? 'active';
-  const chain = p.chains[0] ?? 'Ethereum';
-  const perTx = gasOf(chain);
-  const slots: PlanSlots = { name: p.name, chain, gas: perTx.toFixed(2), cat: catOf(p) };
-  const steps = STEP_TEMPLATES[family].map((f) => f(slots));
+  const firstChain = p.chains[0] ?? 'Ethereum';
+  const perTx = gasOf(firstChain);
+  const slots: PlanSlots = { name: p.name, chain: firstChain, gas: perTx.toFixed(2), cat: catOf(p) };
+  // The cost of carrying deployed capital for the campaign: the
+  // annual rate applied over the campaign's share of a year.
+  const carryCost = (capital: number): number =>
+    capital * ASSUMPTIONS.capitalRate * (ASSUMPTIONS.campaignWeeks / 52);
   const gasUsd = ASSUMPTIONS.txPerPlan * perTx;
   const minCapital = MIN_CAPITAL[family];
   const expectedCapture = implied * ASSUMPTIONS.captureShare * odds;
-  const carry = (capital: number): number => capital * ASSUMPTIONS.capitalRate * (ASSUMPTIONS.campaignWeeks / 52);
-  const netUsd = expectedCapture - gasUsd - carry(minCapital);
+  const netUsd = expectedCapture - gasUsd - carryCost(minCapital);
   const netPerHour = netUsd / ASSUMPTIONS.hours;
-  const verdict = netPerHour >= 25 ? 'Farm first' : netPerHour >= 8 ? 'Worth farming' : netPerHour >= 0 ? 'Marginal' : 'Skip unless early';
-  const tiers = ASSUMPTIONS.tiers.map((capital) => ({
-    capital,
-    executable: capital >= minCapital,
-    carryUsd: carry(capital),
-    netPerHour: (expectedCapture - gasUsd - carry(capital)) / ASSUMPTIONS.hours,
-  }));
+  let verdict: string;
+  if (netPerHour >= 25) verdict = 'Farm first';
+  else if (netPerHour >= 8) verdict = 'Worth farming';
+  else if (netPerHour >= 0) verdict = 'Marginal';
+  else verdict = 'Skip unless early';
+  const tiers = ASSUMPTIONS.tiers.map((capital) => {
+    const carryUsd = carryCost(capital);
+    return {
+      capital,
+      executable: capital >= minCapital,
+      carryUsd,
+      netPerHour: (expectedCapture - gasUsd - carryUsd) / ASSUMPTIONS.hours,
+    };
+  });
+  const steps = STEP_TEMPLATES[family].map((f) => f(slots));
   return { steps, gasUsd, minCapital, expectedCapture, netUsd, netPerHour, verdict, tiers };
 }
 
