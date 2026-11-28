@@ -1,111 +1,72 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar — Pre-token protocol board</title>
+<title>Token Launch Radar — radar-3</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="topbar">
+<header class="top">
   <div class="brand">
-    <span class="brand-mark">◉</span>
-    <div>
-      <h1>Token Radar</h1>
-      <p>Pre-token protocol board</p>
-    </div>
+    <h1>Token Launch Radar</h1>
+    <p class="sub">Pre-token protocols ranked by a fitted launch-value model — every term kept only if it passes two held-out tests. Snapshot <span id="asof">—</span> · radar-3</p>
   </div>
-  <div class="chips" id="chips"></div>
+  <div class="strip" id="strip"></div>
 </header>
 
-<main id="board">
-  <section class="lede">
-    <h2>Every protocol with no token yet, ranked by what its launch would be worth.</h2>
-    <p>The watchlist is the floor: protocols holding at least $50M of TVL whose record carries no token. The early radar below it carries every other rankable pre-token protocol the snapshot holds, down to the smallest. Each row shows the implied value the model derives from that protocol's own figures, and the steps to farm it.</p>
-  </section>
+<nav class="tabs">
+  <button id="tab-board" class="tab active" type="button">Board</button>
+  <button id="tab-evidence" class="tab" type="button">Evidence &amp; integrity</button>
+</nav>
 
-  <section class="facts" id="facts" aria-label="Board facts"></section>
-
-  <section class="panel chart-panel">
-    <h3>Top 10 by implied value</h3>
-    <div id="chart" class="chart"></div>
-  </section>
-
-  <section class="panel controls" aria-label="Board controls">
-    <div class="control-row">
-      <label>Search <input id="q" type="search" placeholder="Name, category or chain" autocomplete="off"></label>
-      <label>Category <select id="cat"><option value="">All categories</option></select></label>
-      <label>Chain <select id="chain"><option value="">All chains</option></select></label>
-      <label>7-day growth
-        <select id="growth">
-          <option value="any">Any</option>
-          <option value="up">Growing</option>
-          <option value="down">Shrinking</option>
-        </select>
-      </label>
-      <label class="check"><input id="watch" type="checkbox"> Watchlist only</label>
-    </div>
-    <div class="tabs" role="tablist">
-      <button id="tab-pre" role="tab" aria-selected="true">Pre-token</button>
-      <button id="tab-live" role="tab" aria-selected="false">Live token</button>
+<main>
+  <section id="view-board">
+    <div class="controls">
+      <input id="q" type="search" placeholder="Search name or slug">
+      <select id="f-category"><option value="">All categories</option></select>
+      <select id="f-chain"><option value="">All chains</option></select>
+      <select id="f-growth">
+        <option value="">Any 7d trend</option>
+        <option value="up">Growing 7d</option>
+        <option value="down">Shrinking 7d</option>
+      </select>
+      <label class="check"><input id="f-watch" type="checkbox"> Watchlist only</label>
+      <select id="f-sort">
+        <option value="rank">Sort: radar rank</option>
+        <option value="implied">Sort: implied value</option>
+        <option value="tvl">Sort: TVL</option>
+        <option value="odds">Sort: token odds</option>
+        <option value="net">Sort: net $/hour</option>
+        <option value="growth">Sort: 7d growth</option>
+      </select>
     </div>
     <p class="count" id="count"></p>
+    <div class="tablewrap">
+      <table id="board">
+        <thead>
+          <tr>
+            <th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th>
+            <th class="num">7d</th><th class="num">Implied value</th><th class="num">Range</th>
+            <th class="num">Odds</th><th class="num">Net $/hr</th><th>Verdict</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="foot">Implied value is this radar's own claim: TVL × the multiple a fitted model predicts for the protocol, from the snapshot's own figures. Odds are the share of look-alike protocols that already record a token. Click a row for the full breakdown and its farm plan.</p>
   </section>
 
-  <section class="panel table-panel">
-    <table id="board-table">
-      <thead>
-        <tr>
-          <th data-sort="rank">Rank</th>
-          <th data-sort="name">Protocol</th>
-          <th data-sort="tvl_usd">TVL</th>
-          <th data-sort="change_7d">7d</th>
-          <th data-sort="age_days">Age</th>
-          <th data-sort="implied_value_usd">Implied value</th>
-          <th data-sort="watchlist">Board</th>
-        </tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
-    <table id="live-table" hidden>
-      <thead>
-        <tr>
-          <th>Status</th>
-          <th>Protocol</th>
-          <th>TVL</th>
-          <th>7d</th>
-          <th>Market cap</th>
-          <th>Token</th>
-        </tr>
-      </thead>
-      <tbody id="live-rows"></tbody>
-    </table>
-    <p class="caption" id="live-caption" hidden>These protocols already trade, so their market cap is a fact, not a model — and their market-cap-per-TVL is what prices the board above.</p>
+  <section id="view-evidence" hidden>
+    <h2>How the numbers are earned</h2>
+    <div id="evidence"></div>
+    <h2>Integrity: all <span id="proto-total">758</span> protocols accounted for</h2>
+    <div id="lanes"></div>
+    <p class="foot">Board checksum (sha256 of rank:slug:implied for every row, in rank order): <code id="checksum"></code>. The program recomputes the lanes and the checksum on every run; the dashboard prints what the program wrote, and the detail view recomputes each row's implied value from its printed terms.</p>
   </section>
-
-  <section class="panel model-panel" id="model-panel">
-    <h3>How implied value is computed</h3>
-    <p class="formula">implied = max(1, round(TVL × category multiple × growth multiplier × maturity multiplier))</p>
-    <p>growth multiplier = 1 + (clamped 7-day change ÷ 100) × 0.5, with the change clamped to −60%…+120%. Maturity multiplier = 0.6 + (min(age in days, 1095) ÷ 1095) × 0.4, using 365 days when the listing date is unknown. The category multiple is the median market-cap-per-TVL of the live-token protocols in the same category; when a category has fewer than 3 live protocols the global median across all live protocols is used instead. The multiple is clamped to 0.05×–1.25×.</p>
-    <table id="multiples-table">
-      <thead>
-        <tr><th>Category</th><th>Live n</th><th>Multiple</th><th>Source</th></tr>
-      </thead>
-      <tbody id="multiples-rows"></tbody>
-    </table>
-    <p class="note">A protocol is called pre-token because its record carries no token — it may still hold one its record does not carry. The board ranks only non-exchange, non-versioned, non-wrapped, non-staked and non-bridged products not named for an exchange.</p>
-  </section>
-
-  <footer id="footer"></footer>
 </main>
 
-<dialog class="detail" id="detail">
-  <div class="detail-body">
-    <h2 id="detail-title"></h2>
-    <div id="detail-content"></div>
-    <button id="detail-close" type="button">Close</button>
-  </div>
-</dialog>
+<dialog id="detail"></dialog>
 
 <script src="../data.js"></script>
 <script src="app.js"></script>
