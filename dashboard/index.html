@@ -1,72 +1,121 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — radar-3</title>
+<title>Token Launch Radar — radar-4</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="top">
+<header class="topbar">
   <div class="brand">
-    <h1>Token Launch Radar</h1>
-    <p class="sub">Pre-token protocols ranked by a fitted launch-value model — every term kept only if it passes two held-out tests. Snapshot <span id="asof">—</span> · radar-3</p>
+    <div class="brand-mark">◉</div>
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="sub">Which pre-token protocol is worth farming next — ranked by a fitted launch value, with the evidence on the page. Snapshot <span id="asof"></span> · model radar-4</p>
+    </div>
   </div>
-  <div class="strip" id="strip"></div>
+  <nav class="tabs">
+    <button id="tab-board" class="tab active" type="button">Board</button>
+    <button id="tab-evidence" class="tab" type="button">Evidence</button>
+  </nav>
 </header>
 
-<nav class="tabs">
-  <button id="tab-board" class="tab active" type="button">Board</button>
-  <button id="tab-evidence" class="tab" type="button">Evidence &amp; integrity</button>
-</nav>
+<section id="strip" class="strip" aria-label="Integrity strip"></section>
 
-<main>
-  <section id="view-board">
-    <div class="controls">
-      <input id="q" type="search" placeholder="Search name or slug">
-      <select id="f-category"><option value="">All categories</option></select>
-      <select id="f-chain"><option value="">All chains</option></select>
-      <select id="f-growth">
-        <option value="">Any 7d trend</option>
-        <option value="up">Growing 7d</option>
-        <option value="down">Shrinking 7d</option>
-      </select>
-      <label class="check"><input id="f-watch" type="checkbox"> Watchlist only</label>
-      <select id="f-sort">
-        <option value="rank">Sort: radar rank</option>
-        <option value="implied">Sort: implied value</option>
-        <option value="tvl">Sort: TVL</option>
-        <option value="odds">Sort: token odds</option>
-        <option value="net">Sort: net $/hour</option>
-        <option value="growth">Sort: 7d growth</option>
-      </select>
-    </div>
-    <p class="count" id="count"></p>
-    <div class="tablewrap">
-      <table id="board">
-        <thead>
-          <tr>
-            <th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th>
-            <th class="num">7d</th><th class="num">Implied value</th><th class="num">Range</th>
-            <th class="num">Odds</th><th class="num">Net $/hr</th><th>Verdict</th>
-          </tr>
-        </thead>
+<main id="view-board">
+  <div class="board-grid">
+    <section class="panel board-panel">
+      <div class="controls">
+        <input id="q" type="search" placeholder="Search name or slug…">
+        <select id="f-cat"><option value="">All categories</option></select>
+        <select id="f-chain"><option value="">All chains</option></select>
+        <select id="f-growth">
+          <option value="">Any 7d growth</option>
+          <option value="up">Growing (7d &gt; 0)</option>
+          <option value="down">Shrinking (7d &lt; 0)</option>
+        </select>
+        <label class="check"><input id="f-watch" type="checkbox"> Watchlist only</label>
+        <select id="f-sort">
+          <option value="rank">Sort: rank</option>
+          <option value="implied">Sort: implied value</option>
+          <option value="tvl">Sort: TVL</option>
+          <option value="odds">Sort: token odds</option>
+          <option value="verdict">Sort: verdict $/hr</option>
+          <option value="growth">Sort: 7d growth</option>
+        </select>
+        <span id="count" class="count"></span>
+      </div>
+      <table class="board">
+        <thead><tr>
+          <th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">7d</th>
+          <th class="num">Odds</th><th class="num">Multiple</th><th class="num">Implied value</th>
+          <th class="num">90% range</th><th class="num">Verdict</th>
+        </tr></thead>
         <tbody id="rows"></tbody>
       </table>
-    </div>
-    <p class="foot">Implied value is this radar's own claim: TVL × the multiple a fitted model predicts for the protocol, from the snapshot's own figures. Odds are the share of look-alike protocols that already record a token. Click a row for the full breakdown and its farm plan.</p>
-  </section>
-
-  <section id="view-evidence" hidden>
-    <h2>How the numbers are earned</h2>
-    <div id="evidence"></div>
-    <h2>Integrity: all <span id="proto-total">758</span> protocols accounted for</h2>
-    <div id="lanes"></div>
-    <p class="foot">Board checksum (sha256 of rank:slug:implied for every row, in rank order): <code id="checksum"></code>. The program recomputes the lanes and the checksum on every run; the dashboard prints what the program wrote, and the detail view recomputes each row's implied value from its printed terms.</p>
-  </section>
+      <p class="foot">Implied value = TVL × the fitted multiple. The range is the model's conformal 90% interval. Odds are the share of look-alike protocols that already record a token — a record, not a forecast. Click any row for its detail and farm plan.</p>
+    </section>
+    <aside class="rail">
+      <section class="panel">
+        <h2>Top 10 by implied value</h2>
+        <div id="top10"></div>
+      </section>
+      <section class="panel">
+        <h2>The model in one line</h2>
+        <p id="model-line" class="small"></p>
+        <div id="model-scores"></div>
+      </section>
+      <section class="panel">
+        <h2>Category layer</h2>
+        <p class="small">Each category's fitted offset to the size term, shrunk toward zero by its peer count. A multiple above 1 means the category's tokens priced richer than size alone predicts.</p>
+        <table class="mini"><thead><tr><th>Category</th><th class="num">Peers</th><th class="num">×</th></tr></thead><tbody id="catlayer"></tbody></table>
+      </section>
+    </aside>
+  </div>
 </main>
 
-<dialog id="detail"></dialog>
+<main id="view-evidence" hidden>
+  <div class="ev-grid">
+    <section class="panel ev-wide">
+      <h2>Term selection — every candidate, both held-out tests</h2>
+      <p class="small">Errors are mean absolute error in log space on the 128 protocols whose token already trades (the peers). A candidate enters the model only if it improves leave-one-out by at least 0.004 and does not lose walk-forward (fit on earlier-listed peers, scored on later ones). The table is the whole search — kept and dropped alike.</p>
+      <table class="mini ev-table"><thead><tr><th>Stage</th><th>Candidate</th><th class="num">Leave-one-out</th><th class="num">Walk-forward</th><th>Verdict</th></tr></thead><tbody id="selection"></tbody></table>
+    </section>
+    <section class="panel">
+      <h2>The fitted model</h2>
+      <div id="coefs"></div>
+      <p class="small" id="model-note"></p>
+    </section>
+    <section class="panel">
+      <h2>Token odds — validation</h2>
+      <div id="odds-summary"></div>
+      <h3>Calibration, by predicted decile</h3>
+      <table class="mini"><thead><tr><th class="num">Predicted</th><th class="num">Actually record a token</th><th class="num">n</th></tr></thead><tbody id="calibration"></tbody></table>
+      <h3>Settings tried (leave-one-out Brier)</h3>
+      <table class="mini"><thead><tr><th class="num">Smoothing</th><th class="num">Min cell</th><th class="num">Brier</th></tr></thead><tbody id="oddsgrid"></tbody></table>
+    </section>
+    <section class="panel">
+      <h2>Ranges that cover what they claim</h2>
+      <div id="ranges"></div>
+    </section>
+    <section class="panel">
+      <h2>Farm verdicts — the assumptions</h2>
+      <div id="assumptions"></div>
+    </section>
+    <section class="panel">
+      <h2>Integrity — all 758 accounted</h2>
+      <div id="integrity"></div>
+    </section>
+  </div>
+</main>
+
+<div id="dialog" class="dialog" hidden>
+  <div class="dialog-card">
+    <button id="dialog-close" class="close" type="button">×</button>
+    <div id="dialog-body"></div>
+  </div>
+</div>
 
 <script src="../data.js"></script>
 <script src="app.js"></script>

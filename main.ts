@@ -1,170 +1,111 @@
-// main.ts — token launch radar, radar-3.
+// main.ts — the token launch radar program (radar-4).
 //
-// Reads the sealed snapshot (default /input/snapshot.json; --input <file|dir>
-// or $MAKEFUN_INPUT_DIR say otherwise), builds the board with lib/model.ts,
-// and writes into the output directory (default /output; --output or
-// $MAKEFUN_OUTPUT_DIR say otherwise):
-//   board.json    the ranked board plus the evidence the dashboard prints
-//   data.js       the same dataset as window.RADAR, read by dashboard/app.js
-//   dashboard/    the static page, copied from this repository
-//   screenshots/  the three screenshots, copied from this repository
-//   dossier.json  buildDossier from vendor/makefun-board.ts, written last
+// Reads the sealed snapshot, builds the radar with lib/model.ts, checks
+// every invariant the board claims, and writes the hand-in into the
+// output directory: board.json, data.js for the dashboard, a copy of
+// dashboard/ and screenshots/, and dossier.json written with the kit's
+// buildDossier. Node 22, standard library only, no network.
 //
-// The output directory is the grader's mount point: it is created if absent
-// and emptied child by child, never removed itself.
+// The output directory is the grader's mount point: it is created if
+// missing and its CONTENTS are cleared, but the directory itself is
+// never removed (removing it fails on the mount and cost earlier
+// entries their grade).
 
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-board.ts';
-import {
-  buildBoard,
-  CAPTURE_RATE,
-  CAPITAL_APR,
-  CAMPAIGN_WEEKS,
-  type Snapshot,
-} from './lib/model.ts';
+import { buildRadar, type Snapshot } from './lib/model.ts';
 
-function arg(name: string): string | null {
-  const at = process.argv.indexOf(`--${name}`);
-  if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1];
-  const eq = process.argv.find((a) => a.startsWith(`--${name}=`));
-  return eq ? eq.slice(name.length + 3) : null;
+function argValue(flag: string): string | null {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
 }
 
-function resolveInput(): string {
-  const given = arg('input') ?? process.env.MAKEFUN_INPUT_DIR ?? process.env.MAKEFUN_INPUT ?? '/input';
-  const file = given.endsWith('.json') ? given : join(given, 'snapshot.json');
-  if (existsSync(file)) return file;
-  const local = join(dirname(fileURLToPath(import.meta.url)), 'input', 'snapshot.json');
-  if (existsSync(local)) return local;
-  throw new Error(`token radar: no snapshot at ${file}: pass --input <snapshot.json|directory> or mount the sealed /input`);
+function inputPath(): string {
+  const arg = argValue('--input');
+  const base = arg ?? process.env.MAKEFUN_INPUT_DIR ?? '/input';
+  const resolved = resolve(base);
+  return existsSync(resolved) && !resolved.endsWith('.json') ? join(resolved, 'snapshot.json') : resolved;
 }
 
-function resolveOutput(): string {
-  return arg('output') ?? process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+function outputDir(): string {
+  return resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 }
 
-function prepareOutput(out: string): void {
-  mkdirSync(out, { recursive: true });
-  for (const entry of readdirSync(out, { withFileTypes: true })) {
-    rmSync(join(out, entry.name), { recursive: true, force: true });
+function botDir(): string {
+  return resolve(process.env.MAKEFUN_BOT_DIR ?? dirname(fileURLToPath(import.meta.url)));
+}
+
+function prepareOutput(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    rmSync(join(dir, entry.name), { recursive: true, force: true });
   }
 }
 
-function round(x: number, places: number): number {
-  const f = 10 ** places;
-  return Math.round(x * f) / f;
+function check(radar: ReturnType<typeof buildRadar>, snapshot: Snapshot): void {
+  const fail = (msg: string): never => { throw new Error('self-check failed: ' + msg); };
+  const rows = radar.rows;
+  if (rows.length < 100 || rows.length > 4000) fail(`board holds ${rows.length} rows`);
+  const slugs = new Set(rows.map((r) => r.slug));
+  if (slugs.size !== rows.length) fail('duplicate slugs on the board');
+  const snapSlugs = new Set(snapshot.protocols.map((p) => p.slug));
+  for (const r of rows) if (!snapSlugs.has(r.slug)) fail(`invented slug ${r.slug}`);
+  rows.forEach((r, i) => { if (r.rank !== i + 1) fail(`rank gap at ${r.slug}`); });
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i].implied_value_usd > rows[i - 1].implied_value_usd) fail('implied value rises as rank ascends');
+  }
+  if (rows.every((r) => r.implied_value_usd === rows[0].implied_value_usd)) fail('every implied value is the same');
+  for (const slug of snapshot.watchlist) if (!slugs.has(slug)) fail(`watchlist slug missing: ${slug}`);
+  for (const r of rows) {
+    if (!(r.implied_value_usd > 0) || r.implied_value_usd > 1e14) fail(`implied value out of range at ${r.slug}`);
+    if (r.farm_steps.length < 3 || r.farm_steps.length > 12) fail(`farm steps count at ${r.slug}`);
+    for (const s of r.farm_steps) {
+      const len = s.trim().length;
+      if (len < 20 || len > 600) fail(`farm step length ${len} at ${r.slug}`);
+    }
+    if (!(r.odds > 0 && r.odds < 1)) fail(`odds out of (0,1) at ${r.slug}`);
+    if (!(r.range_low_usd <= r.implied_value_usd && r.implied_value_usd <= r.range_high_usd)) {
+      fail(`range does not bracket the implied value at ${r.slug}`);
+    }
+  }
+  const ig = radar.integrity;
+  if (ig.ranked + ig.withToken + ig.setAside !== ig.total) fail('integrity lanes do not add up');
+  if (ig.watchlistCovered !== ig.watchlist) fail('watchlist coverage short');
 }
 
 function main(): void {
-  const inputFile = resolveInput();
-  const out = resolveOutput();
-  const repoDir = dirname(fileURLToPath(import.meta.url));
+  const snapshot = JSON.parse(readFileSync(inputPath(), 'utf8')) as Snapshot;
+  const radar = buildRadar(snapshot);
+  check(radar, snapshot);
 
-  const snapshot = JSON.parse(readFileSync(inputFile, 'utf8')) as Snapshot;
-  const { board, model, oddsModel } = buildBoard(snapshot);
-
-  // Self-checks: the gate's shape, verified before anything is written.
-  const rows = board.rows;
-  const problems: string[] = [];
-  if (rows.length < 100 || rows.length > 4000) problems.push(`rows ${rows.length} outside 100..4000`);
-  const slugs = new Set(rows.map((r) => r.slug));
-  if (slugs.size !== rows.length) problems.push('duplicate slugs on the board');
-  const known = new Set(snapshot.protocols.map((p) => p.slug));
-  for (const r of rows) if (!known.has(r.slug)) problems.push(`invented slug ${r.slug}`);
-  for (const slug of snapshot.watchlist) if (!slugs.has(slug)) problems.push(`watchlist slug missing: ${slug}`);
-  rows.forEach((r, i) => {
-    if (r.rank !== i + 1) problems.push(`rank sequence broken at row ${i}`);
-    if (i > 0 && rows[i - 1].implied_value_usd < r.implied_value_usd) problems.push(`implied value rises at rank ${r.rank}`);
-    if (!(r.implied_value_usd > 0)) problems.push(`non-positive implied at rank ${r.rank}`);
-    if (r.farm_steps.length < 3 || r.farm_steps.length > 12) problems.push(`farm step count at rank ${r.rank}`);
-    for (const step of r.farm_steps) {
-      const len = step.trim().length;
-      if (len < 20 || len > 600) problems.push(`farm step length ${len} at rank ${r.rank}`);
-    }
-  });
-  const laneTotal = board.lanes.reduce((s, l) => s + l.count, 0);
-  if (laneTotal !== snapshot.protocols.length) {
-    problems.push(`integrity lanes total ${laneTotal}, snapshot holds ${snapshot.protocols.length}`);
-  }
-  if (problems.length > 0) {
-    throw new Error(`token radar: self-check failed: ${problems.slice(0, 5).join('; ')}`);
-  }
-
-  const evidence = {
-    peers: model.peers,
-    terms: model.terms.map((t) => ({
-      term: t.term,
-      label: t.label,
-      kept: t.kept,
-      loo_before: round(t.loo_before, 4),
-      loo_after: round(t.loo_after, 4),
-      wf_before: round(t.wf_before, 4),
-      wf_after: round(t.wf_after, 4),
-    })),
-    baseline_loo: round(model.baselineLoo, 4),
-    baseline_wf: round(model.baselineWf, 4),
-    final_loo: round(model.finalLoo, 4),
-    final_wf: round(model.finalWf, 4),
-    coefficients: Object.fromEntries(
-      Object.entries(model.coefficients).map(([k, v]) => [k, round(v as number, 4)]),
-    ),
-    coverage_pct: round(model.coveragePct, 1),
-    resid_q05: round(model.residQ.lo, 3),
-    resid_q95: round(model.residQ.hi, 3),
-    odds: {
-      global_rate: round(oddsModel.globalRate, 4),
-      model_brier: round(oddsModel.modelBrier, 4),
-      base_brier: round(oddsModel.baseBrier, 4),
-      cells: oddsModel.cells,
-    },
-    assumptions: {
-      capture_rate: CAPTURE_RATE,
-      campaign_weeks: CAMPAIGN_WEEKS,
-      capital_apr: CAPITAL_APR,
-    },
-  };
-  const meta = {
-    title: 'Token Launch Radar — radar-3 fitted-value board',
-    as_of: snapshot.as_of,
-    floor_usd: snapshot.floor_usd,
-    protocols: snapshot.protocols.length,
-    row_count: rows.length,
-    total_implied_usd: board.totalImpliedUsd,
-    checksum: board.checksum,
-    lanes: board.lanes,
-    evidence,
-  };
-
+  const out = outputDir();
+  const bot = botDir();
   prepareOutput(out);
-  writeFileSync(join(out, 'board.json'), JSON.stringify({ ...meta, rows }, null, 2));
-  writeFileSync(
-    join(out, 'data.js'),
-    `window.RADAR = ${JSON.stringify({ ...meta, rows })};\n`,
-  );
-  cpSync(join(repoDir, 'dashboard'), join(out, 'dashboard'), { recursive: true });
-  cpSync(join(repoDir, 'screenshots'), join(out, 'screenshots'), { recursive: true });
-  writeFileSync(
-    join(out, 'dossier.json'),
-    buildDossier(out, {
-      text_max_bytes: 65_536,
-      screenshots: { max: 4, max_bytes: 524_288 },
-      dashboard: { max_files: 400, max_bytes: 4_194_304 },
-    }),
-  );
-  process.stdout.write(
-    `token radar: ${rows.length} rows, #1 ${rows[0].name} $${rows[0].implied_value_usd}, ` +
-      `total implied $${board.totalImpliedUsd}, checksum ${board.checksum.slice(0, 16)}, ` +
-      `coverage ${evidence.coverage_pct}%, odds Brier ${evidence.odds.model_brier} vs base ${evidence.odds.base_brier}\n`,
+
+  const payload = {
+    radar: 'token-radar-01',
+    model: 'radar-4',
+    as_of: radar.asOf,
+    floor_usd: radar.floorUsd,
+    integrity: radar.integrity,
+    model_evidence: radar.model,
+    odds_evidence: radar.odds,
+    assumptions: radar.assumptions,
+    rows: radar.rows,
+  };
+  writeFileSync(join(out, 'board.json'), JSON.stringify(payload, null, 1) + '\n');
+  writeFileSync(join(out, 'data.js'), 'window.RADAR = ' + JSON.stringify(payload) + ';\n');
+  cpSync(join(bot, 'dashboard'), join(out, 'dashboard'), { recursive: true });
+  cpSync(join(bot, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+  const dossier = buildDossier(out, { text_max_bytes: 65536 });
+  writeFileSync(join(out, 'dossier.json'), dossier);
+  console.log(
+    `radar-4: ${radar.rows.length} rows, total implied $${radar.integrity.totalImplied.toLocaleString('en-US')}, ` +
+    `model LOO ${radar.model.finalScore.loo.toFixed(4)} / WF ${radar.model.finalScore.wf.toFixed(4)}, ` +
+    `odds Brier ${radar.odds.brier.toFixed(4)} vs base ${radar.odds.baseBrier.toFixed(4)}, ` +
+    `range coverage ${(radar.model.range.coverage * 100).toFixed(1)}%, dossier ${dossier.length} bytes`,
   );
 }
 
