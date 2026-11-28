@@ -1,10 +1,11 @@
-// main.ts — the token launch radar program (radar-5).
+// main.ts — the token launch radar program (radar-6).
 //
-// Reads the sealed snapshot, builds the radar with lib/model.ts, checks
-// every invariant the board claims, and writes the hand-in into the
-// output directory: board.json, data.js for the dashboard, a copy of
-// dashboard/ and screenshots/, and dossier.json written with the kit's
-// buildDossier. Node 22, standard library only, no network.
+// Reads the sealed snapshot, builds the radar with lib/model.ts,
+// checks every invariant the board claims, and writes the hand-in
+// into the output directory: board.json, data.js for the dashboard,
+// a copy of dashboard/ and screenshots/, and dossier.json written
+// with the kit's buildDossier. Node 22, standard library only, no
+// network.
 //
 // The output directory is the grader's mount point: it is created if
 // missing and its CONTENTS are cleared, but the directory itself is
@@ -69,6 +70,14 @@ function check(radar: ReturnType<typeof buildRadar>, snapshot: Snapshot): void {
     if (!(r.range_low_usd <= r.implied_value_usd && r.implied_value_usd <= r.range_high_usd)) {
       fail(`range does not bracket the implied value at ${r.slug}`);
     }
+    // the printed breakdown must be finite and complete: its parts
+    // sum to the model's raw fitted log ratio, which the clamped
+    // prediction in the row may legitimately sit inside of (the
+    // independent verifier recomputes the sum exactly).
+    const ex = r.breakdown;
+    const parts = [ex.intercept, ex.categoryOffset, ex.categorySlope, ...ex.terms.map((t) => t.value)];
+    if (parts.some((v) => !Number.isFinite(v))) fail(`breakdown not finite at ${r.slug}`);
+    if (!Number.isFinite(ex.predictedLogRatio)) fail(`prediction not finite at ${r.slug}`);
     if (r.peers.length !== 3) fail(`peer comps count at ${r.slug}`);
     for (const c of r.peers) {
       if (!snapSlugs.has(c.slug)) fail(`peer comp invented slug ${c.slug}`);
@@ -88,6 +97,25 @@ function check(radar: ReturnType<typeof buildRadar>, snapshot: Snapshot): void {
   const ig = radar.integrity;
   if (ig.ranked + ig.withToken + ig.setAside !== ig.total) fail('integrity lanes do not add up');
   if (ig.watchlistCovered !== ig.watchlist) fail('watchlist coverage short');
+  // evidence consistency: the selection table is the whole search,
+  // the diagnostics account for every peer, and an adopted ensemble
+  // names its members with weights that sum to one.
+  const m = radar.model;
+  if (m.selection.length < 55) fail('selection table shrank below the radar-5 search');
+  if (!(m.finalScore.loo > 0) || !(m.finalScore.wf > 0)) fail('final scores missing');
+  const diagPeers = m.diagnostics.byCategory.reduce((s, d) => s + d.peers, 0);
+  if (diagPeers !== m.peers) fail(`diagnostics cover ${diagPeers} of ${m.peers} peers`);
+  const sizePeers = m.diagnostics.bySize.reduce((s, d) => s + d.peers, 0);
+  if (sizePeers !== m.peers) fail('size diagnostics do not cover the peers');
+  if (m.diagnostics.deciles.reduce((s, d) => s + d.n, 0) !== m.peers) fail('residual deciles do not cover the peers');
+  if (m.ensemble.adopted) {
+    if (!m.ensemble.members.length) fail('ensemble adopted with no members');
+    if (m.ensemble.scheme !== 'median') {
+      const wsum = m.ensemble.members.reduce((s, x) => s + (x.weight ?? 0), 0);
+      if (Math.abs(wsum - 1) > 1e-9) fail('ensemble weights do not sum to one');
+    }
+  }
+  if (!(m.range.coverage >= 0 && m.range.coverage <= 1)) fail('range coverage out of bounds');
 }
 
 function main(): void {
@@ -101,7 +129,7 @@ function main(): void {
 
   const payload = {
     radar: 'token-radar-01',
-    model: 'radar-5',
+    model: 'radar-6',
     as_of: radar.asOf,
     floor_usd: radar.floorUsd,
     integrity: radar.integrity,
@@ -118,7 +146,7 @@ function main(): void {
   const dossier = buildDossier(out, { text_max_bytes: 65536 });
   writeFileSync(join(out, 'dossier.json'), dossier);
   console.log(
-    `radar-5: ${radar.rows.length} rows, total implied $${radar.integrity.totalImplied.toLocaleString('en-US')}, ` +
+    `radar-6: ${radar.rows.length} rows, total implied $${radar.integrity.totalImplied.toLocaleString('en-US')}, ` +
     `model LOO ${radar.model.finalScore.loo.toFixed(4)} / WF ${radar.model.finalScore.wf.toFixed(4)}, ` +
     `odds Brier ${radar.odds.brier.toFixed(4)} (raw cell ${radar.odds.rawBrier.toFixed(4)}) vs base ${radar.odds.baseBrier.toFixed(4)}, ` +
     `range coverage ${(radar.model.range.coverage * 100).toFixed(1)}%, dossier ${dossier.length} bytes`,
